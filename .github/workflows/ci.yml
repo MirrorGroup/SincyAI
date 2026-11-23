@@ -8,6 +8,28 @@ on:
 jobs:
   rust:
     runs-on: ubuntu-latest
+    # Postgres service so the DB-backed e2e tests (cross-tenant RLS, idempotency,
+    # device lifecycle, ...) actually RUN in CI instead of silently skipping on
+    # a missing SINCY_TEST_DATABASE_URL. Tests apply migrations themselves via
+    # sqlx::migrate! and TRUNCATE between cases, so an empty postgres is enough.
+    services:
+      postgres:
+        image: postgres:16
+        # Superuser is named `postgres`: migration 0011 does GRANT ... TO
+        # postgres, so the role must exist. (The dev docs assume the same.)
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: sincy_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SINCY_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/sincy_test
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
