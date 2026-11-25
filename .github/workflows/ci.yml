@@ -59,24 +59,30 @@ jobs:
           fi
   android-agent:
     runs-on: ubuntu-latest
-    # 交叉编译设备端 Rust core (libsincy_agent_core.so) 并校验产物进了两个 ABI 的 jniLibs,
-    # 防止"gradle 只是注释、.so 漏打包"这类回归 (APK 缺 .so 时手机上 runAdapter 直接 UnsatisfiedLinkError)
+    # 真交叉编译设备端 Rust core 并断言 .so 打进了 release APK:
+    # 堵住"gradle 只有注释、干净 checkout 打出无 .so 的包"这个洞
+    # (APK 缺 libsincy_agent_core.so 时手机上 runAdapter 直接 UnsatisfiedLinkError)
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.94.1
+          targets: aarch64-linux-android,armv7-linux-androideabi
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
-      - uses: android-actions/setup-android@v3
-      - name: Install NDK
+      - uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27b
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/gradle-build-action@v3
+      - name: Assemble release APK (preBuild -> buildRustCore via cargo-ndk)
+        run: cd android && gradle assembleRelease
+      - name: Assert native core packaged in APK
         run: |
-          sdkmanager "ndk;27.1.12297006"
-          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.1.12297006" >> "$GITHUB_ENV"
-      - name: Cross-compile rust core for Android ABIs
-        run: cd android/rust-core && cargo ndk -t arm64-v8a -t armeabi-v7a -o ../app/src/main/jniLibs build --release
-      - name: Verify .so artifacts in both ABIs
-        run: |
-          test -s android/app/src/main/jniLibs/arm64-v8a/libsincy_agent_core.so
-          test -s android/app/src/main/jniLibs/armeabi-v7a/libsincy_agent_core.so
-          ls -la android/app/src/main/jniLibs/*/libsincy_agent_core.so
+          APK=$(ls android/app/build/outputs/apk/release/*.apk)
+          unzip -l "$APK" | grep -q "lib/arm64-v8a/libsincy_agent_core.so" || { echo "FAIL: arm64 .so missing from release APK"; exit 1; }
+          unzip -l "$APK" | grep -q "lib/armeabi-v7a/libsincy_agent_core.so" || { echo "FAIL: armeabi-v7a .so missing from release APK"; exit 1; }
+          echo "OK: native core packaged for arm64-v8a + armeabi-v7a"
