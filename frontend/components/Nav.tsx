@@ -34,6 +34,7 @@ export function Nav() {
       <Link href="/">总览</Link>
       <Link href="/tasks">任务</Link>
       <Link href="/employees">数字员工</Link>
+      <Link href="/playbooks">运营打法</Link>
       <Link href="/intel">世界情报</Link>
       <Link href="/pulse">Sincy Pulse</Link>
       <Link href="/devices">设备</Link>

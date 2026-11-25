@@ -17,6 +17,7 @@ pub mod interaction;
 pub mod kpi;
 pub mod metrics;
 pub mod pipeline;
+pub mod playbook;
 pub mod pulse;
 pub mod skills;
 pub mod source_status;

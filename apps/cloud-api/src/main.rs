@@ -77,6 +77,8 @@ async fn main() {
             pool.clone(),
             state.allow_mock_adapters,
         ));
+        // 目标/KPI 控制器 + playbook 执行器 + 延迟 outcome 回采
+        tokio::spawn(cloud_api::playbook::controller_loop(pool.clone()));
     }
 
     // Digital Employee scheduler (DE §cadence): auto-runs operating cycles for

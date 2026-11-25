@@ -13,6 +13,7 @@
 pub mod drift;
 pub mod humanize;
 pub mod interpreter;
+pub mod scanner;
 pub mod schema;
 pub mod sign;
 pub mod version_range;
@@ -22,6 +23,7 @@ pub use interpreter::{
     Action, AdapterRuntime, ExecEvent, ExecStatus, Interpreter, ScreenSnapshot, StepOutcome,
     SystemOp,
 };
+pub use scanner::{extract_handle, scan, Affordance, Locator, NodeView, PlatformPatterns, ScanHit};
 pub use schema::{AdapterDefinition, AdapterError, FlowStep, ScreenDef};
 pub use sign::{SigningError, sign_definition, verify_definition};
 pub use version_range::{VersionRange, VersionRangeError};

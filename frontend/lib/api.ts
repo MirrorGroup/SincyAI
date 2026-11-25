@@ -884,6 +884,13 @@ export const api = {
       body: JSON.stringify({ strategy }),
     }),
   // --- KPI 配额 ---
+  listPlaybooks: () => req<{ playbooks: Playbook[] }>("/playbooks"),
+  updatePlaybook: (id: string, body: { enabled?: boolean; caps?: Record<string, unknown>; description?: string }) =>
+    req<{ updated?: string; error?: string }>(`/playbooks/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }),
+  runPlaybook: (id: string, employeeId: string) =>
+    req<{ dispatched?: number; error?: string }>(`/playbooks/${encodeURIComponent(id)}/run?employee_id=${encodeURIComponent(employeeId)}`, { method: "POST" }),
+  employeeActions: (id: string, limit = 50) => req<{ actions: ActionRow[] }>(`/employees/${encodeURIComponent(id)}/actions?limit=${limit}`),
+  controllerStatus: () => req<ControllerStatus>("/controller/status"),
   listKpiCategories: () => req<{ items: KpiCategory[] }>("/kpi/categories"),
   listKpiPlatforms: (category?: string) =>
     req<{ items: KpiPlatform[] }>("/kpi/platforms" + (category ? `?category=${encodeURIComponent(category)}` : "")),
@@ -973,6 +980,40 @@ export interface StrategyVersion {
     exploration_budget?: number;
     target_followers?: number | null;
   };
+}
+
+
+// ===== Playbook 控制器 (operation-execution-framework.md §2/§6/§8) =====
+
+export interface Playbook {
+  playbook_id: string;
+  scope: string;
+  goal: string;
+  success_metric: string;
+  recipe: Record<string, unknown>;
+  caps: Record<string, unknown>;
+  enabled: boolean;
+  description: string;
+  learned_success_rate?: number | null;
+  updated_at: string;
+}
+
+export interface ActionRow {
+  id: string;
+  playbook: string;
+  action: string;
+  target_handle?: string | null;
+  target_ref?: string | null;
+  outcome_state: string;
+  done_at: string;
+  outcome_checked_at?: string | null;
+  outcome_detail: Record<string, unknown>;
+}
+
+export interface ControllerStatus {
+  enabled_playbooks: number;
+  actions_today: number;
+  pending_outcomes: number;
 }
 
 // ===== KPI 配额 (claude/kpi-schema.md) =====

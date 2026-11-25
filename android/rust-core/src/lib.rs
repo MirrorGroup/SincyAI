@@ -274,6 +274,35 @@ mod jni {
     }
 
     impl ScreenSnapshot for JsonSnapshot {
+        fn nodes(&self) -> Vec<sincy_adapter::scanner::NodeView> {
+            serde_json::from_str::<serde_json::Value>(&self.0)
+                .ok()
+                .and_then(|v| v["nodes"].as_array().cloned())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|n| {
+                            let b = n["bounds"].as_array()?;
+                            if b.len() != 4 {
+                                return None;
+                            }
+                            Some(sincy_adapter::scanner::NodeView {
+                                id: n["id"].as_str().unwrap_or("").to_string(),
+                                text: n["text"].as_str().unwrap_or("").to_string(),
+                                content_desc: n["desc"].as_str().unwrap_or("").to_string(),
+                                bounds: (
+                                    b[0].as_i64()? as i32,
+                                    b[1].as_i64()? as i32,
+                                    b[2].as_i64()? as i32,
+                                    b[3].as_i64()? as i32,
+                                ),
+                                clickable: n["clickable"].as_bool().unwrap_or(false),
+                                editable: n["editable"].as_bool().unwrap_or(false),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
         fn has_node_with_id(&self, id: &str) -> bool {
             serde_json::from_str::<serde_json::Value>(&self.0)
                 .ok()

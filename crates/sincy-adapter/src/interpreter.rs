@@ -33,17 +33,28 @@ pub trait ScreenSnapshot {
     fn element_bounds(&self, _idx: u32) -> Option<(i32, i32, i32, i32)> {
         None
     }
+    /// Full node list for the opportunity scanner (read-only). Default empty:
+    /// runtimes that don't expose nodes simply make scan() return nothing.
+    fn nodes(&self) -> Vec<crate::scanner::NodeView> {
+        Vec::new()
+    }
 }
 
 /// Test/mock snapshot.
 pub struct MockSnapshot {
     node_ids: Vec<String>,
     texts: Vec<String>,
+    nodes: Vec<crate::scanner::NodeView>,
 }
 
 impl MockSnapshot {
     pub fn new(node_ids: Vec<String>, texts: Vec<String>) -> Self {
-        Self { node_ids, texts }
+        Self { node_ids, texts, nodes: Vec::new() }
+    }
+    pub fn with_nodes(nodes: Vec<crate::scanner::NodeView>) -> Self {
+        let node_ids = nodes.iter().map(|n| n.id.clone()).collect();
+        let texts = nodes.iter().map(|n| n.text.clone()).collect();
+        Self { node_ids, texts, nodes }
     }
 }
 
@@ -56,6 +67,9 @@ impl ScreenSnapshot for MockSnapshot {
     }
     fn describe(&self) -> String {
         format!("ids={:?} texts={:?}", self.node_ids, self.texts)
+    }
+    fn nodes(&self) -> Vec<crate::scanner::NodeView> {
+        self.nodes.clone()
     }
 }
 
