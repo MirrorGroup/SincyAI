@@ -10,7 +10,7 @@ import { api, getToken, setToken, type Me } from "@/lib/api";
 
 export type ViewId =
   | "employees" | "factory" | "command" | "approvals" | "intel" | "signals"
-  | "sources" | "devices" | "analytics" | "lineage" | "settings" | "arch" | "kill" | "kpi" | "voice";
+  | "sources" | "devices" | "analytics" | "lineage" | "settings" | "arch" | "kill" | "kpi" | "voice" | "playbooks";
 
 const NAV: { group: string; items: { v: ViewId; ic: string; label: string; core?: "emp" | "fac" }[] }[] = [
   { group: "核心 · 业务围绕这两个", items: [
@@ -31,6 +31,7 @@ const NAV: { group: string; items: { v: ViewId; ic: string; label: string; core?
   { group: "运行", items: [
     { v: "devices", ic: "📱", label: "设备 / Agent" },
     { v: "analytics", ic: "📈", label: "指标 / 涨粉" },
+    { v: "playbooks", ic: "🎮", label: "运营打法" },
     { v: "lineage", ic: "🔎", label: "内容流转追踪" },
   ]},
   { group: "配置", items: [

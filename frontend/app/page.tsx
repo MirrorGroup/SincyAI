@@ -15,6 +15,8 @@ import { ArchView, KillView, SettingsView } from "@/components/views/Config";
 import { KpiView } from "@/components/views/Kpi";
 import { VoiceView } from "@/components/views/Voice";
 
+import { PlaybooksView } from "@/components/views/Playbooks";
+
 function ConsoleInner() {
   const search = useSearchParams();
   const [view, setView] = useState<ViewId>((search.get("v") as ViewId) || "command");
@@ -45,6 +47,7 @@ function ConsoleInner() {
       <div className={view === "kill" ? "view active" : "view"}><KillView /></div>
       <div className={view === "kpi" ? "view active" : "view"}><KpiView /></div>
       <div className={view === "voice" ? "view active" : "view"}><VoiceView /></div>
+      <div className={view === "playbooks" ? "view active" : "view"}><PlaybooksView /></div>
     </>
   );
 }
