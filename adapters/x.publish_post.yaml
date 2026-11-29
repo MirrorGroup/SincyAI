@@ -3,15 +3,17 @@
 # 且 App 版本在范围内的版本。锚点已按真机核验 (X 12.45.1-prod.01, zh locale, 1080x2184)。
 说明: 本文件中 tap_at/swipe_path 坐标均以 1080x2184 为基准分辨率书写, 设备端会按实际屏幕等比缩放。
 adapter: x.publish_post
-version: 6
+version: 11
 app:
   package: com.twitter.android
   version_range: ">=10.0"
 screens:
+  perm_dialog:
+    anchors:
+      - { id: "com.android.permissioncontroller:id/grant_dialog" }
   home:
     anchors:
-      - { id: "home_navigation_bar_title" }
-      - { text_any: ["显示导航栏", "Home", "主页"] }
+      - { id: "scaffold_home_tabbed" }   # X 主内容树不暴露给第三方 a11y, 但脚手架 id 可见
   composer:
     anchors:
       - { id: "ComposerRoot" }
@@ -34,4 +36,5 @@ flow:
   - { expect: composer, action: tap_at, target: { text_any: ["发帖", "Post"] }, value: "{\"x\":964,\"y\":176}", side_effect: true }
   - { expect: home, action: wait, value: "3000", verify: true }
 known_interrupts:
+  - { screen: perm_dialog, action: tap, target: { text_any: ["不允许", "Deny", "以后再说", "Not now"] } }   # MIUI 权限弹窗: 点掉, 不消耗 recovery
   - { screen: update_dialog, action: tap, target: { text_any: ["Not now", "以后再说", "暂不", "取消"] } }

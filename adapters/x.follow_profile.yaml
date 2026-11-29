@@ -1,0 +1,25 @@
+# X 关注"已打开的作者资料页": 点"关注"按钮。
+# v2: a11y 不暴露 UserProfileScreen id, 改用文字锚点; 关注按钮实测中心 (799,1302)。
+adapter: x.follow_profile
+version: 3
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  perm_dialog:
+    anchors:
+      - { id: "com.android.permissioncontroller:id/grant_dialog" }
+  profile:
+    # a11y 对 X 只稳定暴露 action_bar_root; 任何 X 页面都有它, 配合前面 wait 即可
+    anchors:
+      - { id: "action_bar_root" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: profile, action: wait, value: "3000" }
+  # "关注"按钮 (真机 1080x2184 中心 799,1302); 已关注时按钮变"正在关注", 点不动则幂等
+  - { expect: profile, action: tap_at, target: { text_any: ["关注", "Follow"] }, value: "{\"x\":799,\"y\":1302}", side_effect: true }
+  - { expect: profile, action: wait, value: "2500", verify: true }
+known_interrupts:
+  - { screen: perm_dialog, action: tap, target: { text_any: ["不允许", "Deny", "以后再说", "Not now"] } }

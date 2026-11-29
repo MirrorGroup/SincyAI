@@ -7,11 +7,14 @@
 #   详情页操作栏: 回复/转帖/喜欢/展示量/书签/分享
 #   点"回复" -> 全屏编辑页: 左上"关闭", 输入框占位"发布你的回复", 右上"回复"按钮 bounds 880,124,1048,227 (中心 964,175)
 adapter: x.reply_open_post
-version: 1
+version: 4
 app:
   package: com.twitter.android
   version_range: ">=10.0"
 screens:
+  perm_dialog:
+    anchors:
+      - { id: "com.android.permissioncontroller:id/grant_dialog" }
   main_nav:
     anchors:
       - { text_any: ["主页", "Home"] }
@@ -45,4 +48,5 @@ flow:
   # 发布成功后回到信息流/详情 (verify: 副作用后置条件; 失败 -> VERIFICATIONPENDING 转人工)
   - { expect: main_nav, action: wait, value: "3000", verify: true }
 known_interrupts:
+  - { screen: perm_dialog, action: tap, target: { text_any: ["不允许", "Deny", "以后再说", "Not now"] } }   # MIUI 权限弹窗: 点掉, 不消耗 recovery
   - { screen: update_dialog, action: tap, target: { text_any: ["Not now", "以后再说", "暂不", "取消"] } }

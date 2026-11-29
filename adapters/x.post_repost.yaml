@@ -1,0 +1,28 @@
+# 转帖 — 主界面/搜索页点帖子操作图标 (ctx.point), 可撤销 toggle 类操作
+adapter: x.post_repost
+version: 2
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  perm_dialog:
+    anchors:
+      - { id: "com.android.permissioncontroller:id/grant_dialog" }
+  home:
+    anchors:
+      - { id: "scaffold_home_tabbed" }
+  search_results:
+    anchors:
+      - { id: "Search" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: home, action: wait, value: "3000" }
+  - { expect: home, action: tap_at, target: { id: "scaffold_home_tabbed" }, value: "ctx.point" }
+  - { expect: home, action: wait, value: "3500" }
+  # 底部弹菜单: 转帖 (228,2002) side_effect
+  - { expect: home, action: tap_at, target: { id: "scaffold_home_tabbed" }, value: "{\"x\":228,\"y\":2002}", side_effect: true }
+  - { expect: home, action: wait, value: "3000", verify: true }
+known_interrupts:
+  - { screen: perm_dialog, action: tap, target: { text_any: ["不允许", "Deny", "以后再说", "Not now"] } }

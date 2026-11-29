@@ -1,0 +1,20 @@
+# 通用探针: 在当前 X 页按 ctx.post_point 点开帖子详情
+adapter: x.open_at
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  any_x:
+    anchors:
+      - { id: "action_bar_root" }
+  tweet_detail:
+    anchors:
+      - { id: "PostDetail" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: any_x, action: wait, value: "2500" }
+  - { expect: any_x, action: tap_at, target: { id: "action_bar_root" }, value: "ctx.post_point" }
+  - { expect: tweet_detail, action: wait, value: "4000" }

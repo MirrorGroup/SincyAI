@@ -8,11 +8,14 @@
 #   全屏编辑页 id: ComposerRoot; 输入框占位 "有什么新鲜事？"; 右上发布按钮坐标 ~(964,176)
 说明: 本文件中 tap_at/swipe_path 坐标均以 1080x2184 为基准分辨率书写, 设备端会按实际屏幕等比缩放。
 adapter: x.reply_comment
-version: 40
+version: 43
 app:
   package: com.twitter.android
   version_range: ">=10.0"
 screens:
+  perm_dialog:
+    anchors:
+      - { id: "com.android.permissioncontroller:id/grant_dialog" }
   main_nav:
     # 任何带底部导航的主页面 (X 打开时可能停在任意 tab)
     anchors:
@@ -53,4 +56,5 @@ flow:
   - { expect: composer, action: tap_at, target: { text_any: ["回复", "Reply", "发布", "Post"] }, value: "{\"x\":964,\"y\":176}", side_effect: true }
   - { expect: reply_sent, action: wait, value: "3000", verify: true }
 known_interrupts:
+  - { screen: perm_dialog, action: tap, target: { text_any: ["不允许", "Deny", "以后再说", "Not now"] } }   # MIUI 权限弹窗: 点掉, 不消耗 recovery
   - { screen: update_dialog, action: tap, target: { text_any: ["Not now", "以后再说", "暂不", "取消"] } }

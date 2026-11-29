@@ -8,14 +8,18 @@
 #   资料页 id: UserProfileScreen, 右上 "关注" 按钮
 说明: 本文件中 tap_at/swipe_path 坐标均以 1080x2184 为基准分辨率书写, 设备端会按实际屏幕等比缩放。
 adapter: x.follow
-version: 13
+version: 17
 app:
   package: com.twitter.android
   version_range: ">=10.0"
 screens:
-  home:
+  perm_dialog:
     anchors:
-      - { id: "home_navigation_bar_title" }
+      - { id: "com.android.permissioncontroller:id/grant_dialog" }
+  home:
+    # a11y 树不暴露 home_navigation_bar_title (X 对第三方隐藏), 用顶部 tab 文字锚点
+    anchors:
+      - { text_any: ["为你推荐", "正在关注", "For you", "Following"] }
   search:
     anchors:
       - { text_any: ["当前趋势", "Trending"] }
@@ -56,4 +60,5 @@ flow:
   - { expect: profile, action: wait, value: "3500" }
   - { expect: profile, action: wait, value: "2000", verify: true }
 known_interrupts:
+  - { screen: perm_dialog, action: tap, target: { text_any: ["不允许", "Deny", "以后再说", "Not now"] } }   # MIUI 权限弹窗: 点掉, 不消耗 recovery
   - { screen: update_dialog, action: tap, target: { text_any: ["Not now", "以后再说", "暂不", "取消"] } }
