@@ -1,18 +1,13 @@
-# X (Twitter) 提及只读抓取适配器 (互动子循环)。纯读、无 side_effect,
-# challenge 一律 -> WAITING_USER 绝不自动过 (守 ToS: 纯感知, 不是反检测)。
-#
-# 输出契约: read 动作 capture 的 "mentions" 为整块文本, 每行一条提及:
-#   handle|post_id|text
-# 云端 harvest (interaction.rs) 按行解析入 social_mentions, 再由 reply pass 派发 reply_comment。
-# 锚点需真机核验替换 (通知页文案随版本变化)。
+# X 提及/回复只读抓取 v2: 入口放宽到任意 X 页 (action_bar_root), 先点底部导航"通知",
+#   再进"回复"子 tab, read capture "mentions" (每行 handle|post_id|text)。
+# 纯读、无 side_effect; challenge 一律 WAITING_USER。
 adapter: x.read_mentions
-version: 1
+version: 2
 app: { package: com.twitter.android, version_range: ">=10.0" }
 screens:
-  main_nav:
+  any_x:
     anchors:
-      - { text_any: ["主页", "Home"] }
-      - { text_any: ["通知标签", "Notifications", "私信", "Messages"] }
+      - { id: "action_bar_root" }
   notifications:
     anchors:
       - { text_any: ["通知", "Notifications"] }
@@ -21,8 +16,10 @@ screens:
     anchors:
       - { text_any: ["人机验证", "Verify you are human", "unusual activity", "安全验证"] }
 flow:
-  - { expect: main_nav, action: tap, target: { text_any: ["通知标签", "Notifications"] } }
+  - { expect: any_x, action: wait, value: "3000" }
+  - { expect: any_x, action: tap, target: { text_any: ["通知", "Notifications", "通知标签"] } }
+  - { expect: notifications, action: wait, value: "3000" }
+  - { expect: notifications, action: tap, target: { text_any: ["回复", "Replies", "提及", "Mentions"] } }
   - { expect: notifications, action: wait, value: "2500" }
-  - { expect: notifications, action: tap, target: { text_any: ["提及", "Mentions"] } }
-  - { expect: notifications, action: wait, value: "2000" }
-  - { expect: notifications, action: read, target: { near_text_any: ["提及", "Mentions"] }, capture: "mentions" }
+  - { expect: notifications, action: read, target: { near_text_any: ["回复", "Replies", "提及", "Mentions"] }, capture: "mentions" }
+  - { expect: notifications, action: wait, value: "1000" }

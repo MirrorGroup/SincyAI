@@ -1,0 +1,35 @@
+# X 留言/提及回复 v1: 编排器先用 https://x.com/<handle>/status/<post_id> 打开详情页,
+#   然后派发本 adapter 走已验证的回复链路 (内联栏 -> set_text -> back -> 完整编辑器
+#   -> ComposerRoot 右上"回复" (964,176) 发送)。回复内容来自 package.text。
+adapter: x.reply_mention
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  perm_dialog:
+    anchors:
+      - { id: "com.android.permissioncontroller:id/grant_dialog" }
+  tweet_detail:
+    anchors:
+      - { id: "PostDetail" }
+  composer:
+    anchors:
+      - { id: "ComposerRoot" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: tweet_detail, action: wait, value: "4000" }
+  - { expect: tweet_detail, action: tap_at, target: { id: "PostDetail" }, value: "{\"x\":500,\"y\":2110}" }
+  - { expect: tweet_detail, action: wait, value: "1800" }
+  - { expect: tweet_detail, action: set_text, target: { id: "post-detail-reply-text-field" }, value: "package.text" }
+  - { expect: tweet_detail, action: wait, value: "800" }
+  - { expect: tweet_detail, action: back }
+  - { expect: tweet_detail, action: wait, value: "1500" }
+  - { expect: tweet_detail, action: tap_at, target: { id: "PostDetail" }, value: "{\"x\":976,\"y\":2151}" }
+  - { expect: composer, action: wait, value: "3000" }
+  - { expect: composer, action: tap_at, target: { id: "ComposerRoot" }, value: "{\"x\":964,\"y\":176}", side_effect: true }
+  - { expect: tweet_detail, action: wait, value: "6000", verify: true }
+known_interrupts:
+  - { screen: perm_dialog, action: tap, target: { text_any: ["不允许", "Deny", "以后再说", "Not now"] } }

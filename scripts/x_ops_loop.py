@@ -1,0 +1,407 @@
+# -*- coding: utf-8 -*-
+"""X 日运营编排器 (发帖 / 互关获客 / 留言回复 三条工作流, 带节奏控制与持久化)。
+
+运行:  PYTHONIOENCODING=utf-8 python3 scripts/x_ops_loop.py
+环境变量可调:
+  POSTS_PER_DAY=25          每日发帖目标 (20-30)
+  ACTIVE_START=8 ACTIVE_END=23   活跃时段 (本地小时)
+  FOLLOW_GOAL=300           累计互关目标
+  FOLLOW_DAILY_CAP=75       每日关注上限 (保守节奏, 远低于平台 400/日硬限)
+  FOLLOW_GAP_MIN=360 FOLLOW_GAP_MAX=840   关注间隔随机范围 (秒)
+  MENTION_GAP_MIN=5400 MENTION_GAP_MAX=9000  留言巡检间隔随机范围 (秒)
+  REPLY_COOLDOWN_H=12       同一用户 12 小时内只回复一次
+
+状态全部落在 Postgres (多租户口径与现有表一致):
+  account_activity_ledger  每日计数 (post/follow)
+  action_ledger            去重 + 冷却 (follow / reply_mention 按 target_handle)
+  ops_campaign_state       运行态 (已用内容包、各循环上次执行时间)
+  social_mentions          提及/留言 (replied, replied_at)
+设备动作全部走 device_tasks + 签名适配器 (x.publish_post v11 / x.follow_profile v3 /
+x.mutual_reply v19 / x.reply_mention v1 / x.read_mentions v1), 与云端执行路由一致。
+"""
+import json, os, random, re, subprocess, sys, time, urllib.request, uuid
+from datetime import datetime, timedelta
+
+ENV = dict(os.environ)
+ENV["MSYS_NO_PATHCONV"] = "1"
+ENV["PYTHONIOENCODING"] = "utf-8"
+
+DB = "postgres://postgres:password@127.0.0.1:5432/sincy_prod"
+PSQL = ["D:/PostgreSQL/pgsql/bin/psql.exe", DB]
+ADB = ["D:/Android/Sdk/platform-tools/adb.exe", "-s", "eb5475e6"]
+BASE = "http://127.0.0.1:18081/api/v1"
+
+AGENCY = "0803c297-a529-4571-aa9e-0133f05117d6"
+BRAND = "40e7de67-33b0-436a-8f09-118e87efa24a"          # account_id 口径沿用 brand uuid
+DEVICE = "417ec804-3673-4b52-9ed3-30499efa9337"
+EMP = "1ddecd64-75d2-42dd-8b2d-2efcbf540af9"
+ACCOUNT = "xcontent2026"
+
+POSTS_PER_DAY = int(os.environ.get("POSTS_PER_DAY", "25"))
+ACTIVE_START = int(os.environ.get("ACTIVE_START", "8"))
+ACTIVE_END = int(os.environ.get("ACTIVE_END", "23"))
+FOLLOW_GOAL = int(os.environ.get("FOLLOW_GOAL", "300"))
+FOLLOW_DAILY_CAP = int(os.environ.get("FOLLOW_DAILY_CAP", "75"))
+FOLLOW_GAP = (int(os.environ.get("FOLLOW_GAP_MIN", "360")), int(os.environ.get("FOLLOW_GAP_MAX", "840")))
+MENTION_GAP = (int(os.environ.get("MENTION_GAP_MIN", "5400")), int(os.environ.get("MENTION_GAP_MAX", "9000")))
+REPLY_COOLDOWN_H = int(os.environ.get("REPLY_COOLDOWN_H", "12"))
+
+QUERIES = ["%23%E4%BA%92%E5%85%B3", "%23%E4%BA%92%E7%B2%89", "%23%E4%BA%92fo",
+           "%23%E4%BA%A4%E5%8F%8B", "%23%E6%96%B0%E4%BA%BA%E6%B1%82%E5%85%B3%E6%AC%A2",
+           "%23%E8%93%9DV%E4%BA%92%E5%85%B3"]
+
+ADAPTERS = {"publish": ("publish_post", 11), "follow": ("follow_profile", 3),
+            "reply": ("mutual_reply", 19), "reply_mention": ("reply_mention", 1),
+            "read_mentions": ("read_mentions", 2)}
+
+
+def log(msg):
+    print(f"{datetime.now():%H:%M:%S} {msg}", flush=True)
+
+
+def psql(sql):
+    """psql 走文件 stdin (中文/引号安全), 返回 stdout 文本。"""
+    with open("D:/tmp/xops_q.sql", "w", encoding="utf-8") as f:
+        f.write("SET client_encoding TO 'UTF8';\n" + sql)
+    with open("D:/tmp/xops_q.sql", "rb") as fin:
+        out = subprocess.run(PSQL, stdin=fin, capture_output=True, env=ENV)
+    if out.returncode != 0:
+        raise RuntimeError(out.stderr.decode("utf-8", "replace")[:400])
+    return out.stdout.decode("utf-8", "replace")
+
+
+def q1(sql):
+    """单值查询 (tuples-only)。"""
+    with open("D:/tmp/xops_q.sql", "w", encoding="utf-8") as f:
+        f.write("SET client_encoding TO 'UTF8';\n" + sql)
+    with open("D:/tmp/xops_q.sql", "rb") as fin:
+        out = subprocess.run([PSQL[0], "-t", "-A", PSQL[1]], stdin=fin, capture_output=True, env=ENV)
+    if out.returncode != 0:
+        raise RuntimeError(out.stderr.decode("utf-8", "replace")[:400])
+    lines = [l.strip() for l in out.stdout.decode("utf-8", "replace").splitlines()
+             if l.strip() and l.strip() != "SET"]
+    return lines[0] if lines else ""
+
+
+def token():
+    try:
+        req = urllib.request.Request(BASE + "/auth/login", data=json.dumps(
+            {"email": "admin@sincy.dev", "password": "WcFHIZzR5onlGVosVwWs4Y0szXyNgYlJ"}).encode(),
+            headers={"Content-Type": "application/json"})
+        tok = json.loads(urllib.request.urlopen(req, timeout=10).read())["token"]
+        open("D:/tmp/bearer.txt", "w").write(tok)
+        return tok
+    except Exception as e:
+        log(f"login failed: {e}")
+        return open("D:/tmp/bearer.txt").read().strip()
+
+
+def api(path, body=None, retry=True):
+    tok = open("D:/tmp/bearer.txt").read().strip()
+    req = urllib.request.Request(BASE + path,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json", "Authorization": "Bearer " + tok})
+    try:
+        return json.loads(urllib.request.urlopen(req, timeout=30).read())
+    except urllib.error.HTTPError as e:
+        if e.code == 401 and retry:
+            token()
+            return api(path, body, retry=False)
+        raise
+
+
+def adb(*args):
+    return subprocess.run(ADB + ["shell"] + list(args), capture_output=True, env=ENV)
+
+
+def dispatch(action, ver, package_id, ctx, idem):
+    tid, rid = str(uuid.uuid4()), str(uuid.uuid4())
+    ctx = dict(ctx)
+    ctx.update({"action": action, "platform": "x", "account_id": BRAND, "employee_id": EMP})
+    cj = json.dumps(ctx, ensure_ascii=False).replace("'", "''")
+    pkg = f"'{package_id}'" if package_id else "NULL"
+    psql(f"""INSERT INTO execution_routes (id, agency_id, task_id, platform, action, selected_route, capability_status, priority, decided_at)
+VALUES ('{rid}','{AGENCY}','{tid}','x','{action}','device','verified',50,now());
+INSERT INTO device_tasks (id, agency_id, brand_id, idempotency_key, state, route_id, package_id, package_version, adapter_version, context, assigned_device_id)
+VALUES ('{tid}','{AGENCY}','{BRAND}','{idem}','QUEUED','{rid}',{pkg},1,{ver},'{cj}','{DEVICE}');""")
+    return tid
+
+
+def poll(tid, timeout=180):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        out = psql(f"SELECT state FROM device_tasks WHERE id='{tid}';")
+        m = re.search(r"\b(COMPLETED|FAILED|FAILED_FINAL|WAITING_USER|VERIFICATIONPENDING|CANCELLED|EXECUTING|QUEUED|RECEIVED)\b", out)
+        if m and m.group(1) not in ("EXECUTING", "QUEUED", "RECEIVED"):
+            return m.group(1)
+        time.sleep(4)
+    return "TIMEOUT"
+
+
+def task_captured(tid):
+    out = psql(f"SELECT detail->>'captured' FROM task_events WHERE task_id='{tid}' AND event='task.result';")
+    m = re.search(r"\{.*\}", out, re.S)
+    return json.loads(m.group(0)) if m else {}
+
+
+def bump_ledger(action):
+    psql(f"""INSERT INTO account_activity_ledger (agency_id, employee_id, platform, account_id, date, action, count)
+VALUES ('{AGENCY}','{EMP}','x','{BRAND}',CURRENT_DATE,'{action}',1)
+ON CONFLICT (platform, account_id, date, action) DO UPDATE SET count = account_activity_ledger.count + 1;""")
+
+
+def today_count(action):
+    return int(q1(f"SELECT count FROM account_activity_ledger WHERE platform='x' AND account_id='{BRAND}' AND date=CURRENT_DATE AND action='{action}';") or 0)
+
+
+def ledger_has(action, handle):
+    return q1(f"SELECT 1 FROM action_ledger WHERE platform='x' AND account_id='{BRAND}' AND action='{action}' AND target_handle='{handle}' LIMIT 1;") == "1"
+
+
+def ledger_add(action, handle, task_id, ref=None):
+    ref = f"'{ref}'" if ref else "NULL"
+    psql(f"""INSERT INTO action_ledger (agency_id, employee_id, platform, account_id, playbook, action, target_handle, target_ref, device_task_id, done_at, day_bucket)
+VALUES ('{AGENCY}','{EMP}','x','{BRAND}','x_ops','{action}','{handle}',{ref},'{task_id}',now(),CURRENT_DATE)
+ON CONFLICT (platform, account_id, action, target_handle) DO NOTHING;""")
+
+
+def recent_reply_to(handle, hours):
+    return q1(f"SELECT 1 FROM action_ledger WHERE platform='x' AND account_id='{BRAND}' AND action='reply_mention' AND target_handle='{handle}' AND done_at > now() - interval '{hours} hours' LIMIT 1;") == "1"
+
+
+def campaign_state():
+    out = psql(f"SELECT value::text FROM ops_campaign_state WHERE agency_id='{AGENCY}' AND key='x_ops';")
+    m = re.search(r"\{.*\}", out, re.S)
+    return json.loads(m.group(0)) if m else {}
+
+
+def save_campaign_state(st):
+    v = json.dumps(st, ensure_ascii=False).replace("'", "''")
+    psql(f"""INSERT INTO ops_campaign_state (agency_id, key, value, updated_at)
+VALUES ('{AGENCY}','x_ops','{v}',now())
+ON CONFLICT (agency_id, key) DO UPDATE SET value=EXCLUDED.value, updated_at=now();""")
+
+
+def wait_fg_twitter(timeout=25):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        out = subprocess.run(ADB + ["shell", "dumpsys", "window"], capture_output=True, env=ENV)
+        line = [l for l in out.stdout.decode("utf-8", "replace").splitlines() if "mCurrentFocus" in l]
+        if line and "com.twitter.android" in line[0]:
+            return True
+        time.sleep(2)
+    return False
+
+
+def open_url(url):
+    adb("am", "start", "-a", "android.intent.action.VIEW", "-d", url, "-p", "com.twitter.android")
+
+
+def dump_posts():
+    adb("uiautomator", "dump", "/data/local/tmp/ui.xml")
+    subprocess.run(ADB + ["pull", "/data/local/tmp/ui.xml", "D:/tmp/xops_ui.xml"], capture_output=True, env=ENV)
+    t = open("D:/tmp/xops_ui.xml", encoding="utf-8", errors="replace").read()
+    nodes = re.findall(r"<node[^>]*/?>", t)
+    posts, cur = [], None
+    skip = ("回复", "转帖", "喜欢", "展示量", "书签", "分享", "发帖选项", "热门", "最新", "用户", "媒体", "列表", "返回", "搜索")
+    for n in nodes:
+        rid = re.search(r'resource-id="([^"]*)"', n)
+        rid = rid.group(1) if rid else ""
+        txt = re.search(r'text="([^"]*)"', n)
+        desc = re.search(r'content-desc="([^"]*)"', n)
+        b = re.search(r'bounds="([^"]*)"', n)
+        v = (txt.group(1) if txt else "") or (desc.group(1) if desc else "")
+        if rid.endswith("timeline_post"):
+            if cur:
+                posts.append(cur)
+            cur = {"handle": "", "cands": []}
+        elif cur is not None and v:
+            if v.startswith("@"):
+                cur["handle"] = v
+            elif len(v) > 20 and "Grok" not in v and v not in skip:
+                cur["cands"].append((len(v), v, b.group(1) if b else ""))
+    if cur:
+        posts.append(cur)
+    out = []
+    for p in posts:
+        if not p["cands"] or not p["handle"]:
+            continue
+        p["cands"].sort(reverse=True)
+        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", p["cands"][0][2])
+        if not m:
+            continue
+        l, tp, r, bo = map(int, m.groups())
+        out.append({"handle": p["handle"], "text": p["cands"][0][1][:300],
+                    "point": {"x": l + 80, "y": (tp + bo) // 2}})
+    return out
+
+
+# ---------------- 三条工作流 ----------------
+
+def phase_post(st):
+    """发帖: 每日 POSTS_PER_DAY 条, 在活跃时段内均匀摊开 + 随机抖动。"""
+    now = datetime.now()
+    if not (ACTIVE_START <= now.hour < ACTIVE_END):
+        return
+    done = today_count("publish_post")
+    if done >= POSTS_PER_DAY:
+        return
+    last = st.get("last_post_at")
+    if last:
+        remaining_posts = POSTS_PER_DAY - done
+        day_start = now.replace(hour=ACTIVE_START, minute=0, second=0)
+        day_end = now.replace(hour=ACTIVE_END, minute=0, second=0)
+        window_left = max(600, int((day_end - now).total_seconds()))
+        base_gap = window_left // max(1, remaining_posts)
+        gap = int(base_gap * random.uniform(0.75, 1.25))
+        if (now - datetime.fromisoformat(last)).total_seconds() < gap:
+            return
+    # 选一个未用过的 approved 工厂内容包
+    used = set(st.get("used_packages", []))
+    rows = psql(f"""SELECT id::text FROM publishing_packages
+WHERE platform='x' AND action='publish_post' AND approval_status='approved' ORDER BY created_at ASC;""")
+    cand = [l.strip() for l in rows.splitlines()[1:] if l.strip() and l.strip() not in used]
+    if not cand:
+        log("post: no unused approved package")
+        return
+    pid = cand[0]
+    open_url("https://x.com/home")
+    time.sleep(6)
+    wait_fg_twitter()
+    action, ver = ADAPTERS["publish"]
+    tid = dispatch(action, ver, pid, {"adapter": f"x.{action}"}, f"ops-post-{pid}-{uuid.uuid4().hex[:8]}")
+    s = poll(tid)
+    log(f"post package {pid[:8]} task -> {s}")
+    if s in ("COMPLETED", "VERIFICATIONPENDING"):
+        bump_ledger("publish_post")
+        ledger_add("publish_post", None, tid, ref=pid) if False else None
+        st.setdefault("used_packages", []).append(pid)
+        st["last_post_at"] = now.isoformat()
+        save_campaign_state(st)
+
+
+def phase_follow(st):
+    """互关: 累计 FOLLOW_GOAL, 每日上限 FOLLOW_DAILY_CAP, 间隔 FOLLOW_GAP 随机。"""
+    total = int(q1(f"SELECT count(*) FROM action_ledger WHERE platform='x' AND account_id='{BRAND}' AND action='follow';") or 0)
+    today = today_count("follow")
+    if total >= FOLLOW_GOAL or today >= FOLLOW_DAILY_CAP:
+        return
+    last = st.get("last_follow_at")
+    if last and (datetime.now() - datetime.fromisoformat(last)).total_seconds() < random.uniform(*FOLLOW_GAP):
+        return
+    q = QUERIES[st.get("qidx", 0) % len(QUERIES)]
+    open_url("https://x.com/search?q=" + q + "&f=live")
+    time.sleep(8)
+    wait_fg_twitter()
+    posts = dump_posts()
+    random.shuffle(posts)
+    for p in posts:
+        h = p["handle"]
+        if h == "@" + ACCOUNT or ledger_has("follow", h):
+            continue
+        open_url("https://x.com/" + h.lstrip("@"))
+        time.sleep(6)
+        wait_fg_twitter()
+        time.sleep(2)
+        action, ver = ADAPTERS["follow"]
+        tid = dispatch(action, ver, None, {"adapter": "x.follow_profile", "target_handle": h},
+                       f"ops-follow-{h}-{uuid.uuid4().hex[:8]}")
+        s = poll(tid)
+        log(f"follow {h} task -> {s}")
+        if s in ("COMPLETED", "VERIFICATIONPENDING"):
+            bump_ledger("follow")
+            ledger_add("follow", h, tid)
+            st["last_follow_at"] = datetime.now().isoformat()
+            st["qidx"] = (st.get("qidx", 0) + 1) % len(QUERIES)
+            save_campaign_state(st)
+            return
+        if s == "WAITING_USER":
+            log(f"follow {h} hit challenge -> WAITING_USER, stop this round")
+            return
+    st["qidx"] = (st.get("qidx", 0) + 1) % len(QUERIES)
+    save_campaign_state(st)
+
+
+def phase_mentions(st):
+    """留言巡检: read_mentions 抓取 -> 入 social_mentions -> 12h 内同一用户只回一次。"""
+    last = st.get("last_mentions_at")
+    if last and (datetime.now() - datetime.fromisoformat(last)).total_seconds() < random.uniform(*MENTION_GAP):
+        return
+    open_url("https://x.com/notifications")
+    time.sleep(7)
+    wait_fg_twitter()
+    action, ver = ADAPTERS["read_mentions"]
+    tid = dispatch(action, ver, None, {"adapter": "x.read_mentions"}, f"ops-mentions-{uuid.uuid4().hex[:8]}")
+    s = poll(tid, timeout=120)
+    log(f"read_mentions task -> {s}")
+    st["last_mentions_at"] = datetime.now().isoformat()
+    save_campaign_state(st)
+    if s not in ("COMPLETED", "VERIFICATIONPENDING"):
+        return
+    cap = task_captured(tid)
+    raw = cap.get("mentions", "")
+    n_new = 0
+    for line in raw.splitlines():
+        parts = line.split("|")
+        if len(parts) < 3:
+            continue
+        handle, post_id, text = parts[0].strip(), parts[1].strip(), "|".join(parts[2:]).strip()
+        if not handle.startswith("@"):
+            continue
+        try:
+            psql(f"""INSERT INTO social_mentions (agency_id, employee_id, platform, account_id, author_handle, post_id, text, kind, observed_at)
+VALUES ('{AGENCY}','{EMP}','x','{BRAND}','{handle}',{'NULL' if not post_id else "'"+post_id+"'"},'{text.replace(chr(39), chr(39)*2)}','mention',now())
+ON CONFLICT DO NOTHING;""")
+            n_new += 1
+        except RuntimeError:
+            pass
+    log(f"mentions harvested: {n_new} new rows")
+    # 回复未回复的留言, 同一作者 12h 内只回一次
+    rows = psql(f"""SELECT author_handle, post_id, left(text,200) FROM social_mentions
+WHERE platform='x' AND account_id='{BRAND}' AND replied=false ORDER BY observed_at DESC LIMIT 20;""")
+    for line in rows.splitlines()[1:]:
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) < 3:
+            continue
+        handle, post_id, text = cells[0], cells[1], cells[2]
+        if handle == "@" + ACCOUNT or recent_reply_to(handle, REPLY_COOLDOWN_H):
+            continue
+        if not post_id:
+            continue
+        prompt = ("你是X账号@%s, 口语化像真人。别人在帖子里提到你/回复你: 「%s」 。"
+                  "写一条20-60字中文回复, 走心、针对对方说的内容, 不要硬广。只输出正文。" % (ACCOUNT, text[:200]))
+        r = api("/ai/generate", {"prompt": prompt, "max_tokens": 220,
+                                 "save_as_package": {"brand_id": BRAND, "platform": "x", "action": "reply_comment"}})
+        pid = r.get("package_id")
+        log(f"mention from {handle}: reply pkg={pid} text={r.get('text','')[:40]}")
+        open_url(f"https://x.com/{handle.lstrip('@')}/status/{post_id}")
+        time.sleep(7)
+        wait_fg_twitter()
+        action, ver = ADAPTERS["reply_mention"]
+        tid = dispatch(action, ver, pid, {"adapter": "x.reply_mention", "target_handle": handle},
+                       f"ops-mention-reply-{handle}-{uuid.uuid4().hex[:8]}")
+        s = poll(tid)
+        log(f"reply_mention {handle} task -> {s}")
+        if s in ("COMPLETED", "VERIFICATIONPENDING"):
+            ledger_add("reply_mention", handle, tid, ref=post_id)
+            psql(f"""UPDATE social_mentions SET replied=true, replied_at=now(), task_id='{tid}'
+WHERE platform='x' AND account_id='{BRAND}' AND author_handle='{handle}' AND post_id='{post_id}';""")
+            bump_ledger("reply_mention")
+            time.sleep(random.uniform(20, 45))
+
+
+def main():
+    log(f"x_ops_loop start: posts/day={POSTS_PER_DAY} follow_goal={FOLLOW_GOAL} cap/day={FOLLOW_DAILY_CAP} cooldown={REPLY_COOLDOWN_H}h")
+    while True:
+        try:
+            st = campaign_state()
+            phase_post(st)
+            phase_follow(st)
+            phase_mentions(st)
+        except Exception as e:
+            log(f"loop error: {e}")
+        time.sleep(60)
+
+
+if __name__ == "__main__":
+    main()

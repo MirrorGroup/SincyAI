@@ -1,11 +1,10 @@
-# X 互关回复 v18 (已真机验证可发出): 搜索点帖 -> 详情 -> 吸底内联栏聚焦 -> set_text
-#   -> back 收键盘 -> 点 (976,2151) 打开完整编辑器 (文本保留) -> 全屏 composer 点
-#   右上"回复" (964,176) 发送 -> 回到详情页
-# v18 根因: v14-v16 都在吸底栏直接点"发送", 但键盘开启时发送按钮被键盘覆盖/
-#   (1022,2044) 是"发帖选项"菜单, 文本虽写入却发不出。实测正确路径是打开完整
-#   编辑器 (ComposerRoot), 其右上"回复"按钮 (964,176) 才是真发送。
+# X 回复 v19 (留言/提及回复通用版, 已真机验证发送链路): 任意列表页点帖后进入详情,
+#   吸底内联栏聚焦 -> set_text -> back 收键盘 -> (976,2151) 开完整编辑器 ->
+#   ComposerRoot 右上"回复" (964,176) 发送。
+# 与 v18 同一条验证过的链路; v19 只是把入口从 search_results 放宽到任意 X 页
+#   (ctx.post_point 为帖子点击点, 由编排器从列表页 scrape 得到)。
 adapter: x.mutual_reply
-version: 18
+version: 19
 app:
   package: com.twitter.android
   version_range: ">=10.0"
@@ -13,9 +12,9 @@ screens:
   perm_dialog:
     anchors:
       - { id: "com.android.permissioncontroller:id/grant_dialog" }
-  search_results:
+  any_x:
     anchors:
-      - { id: "Search" }
+      - { id: "action_bar_root" }
   tweet_detail:
     anchors:
       - { id: "PostDetail" }
@@ -26,21 +25,17 @@ screens:
     anchors:
       - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
 flow:
-  - { expect: search_results, action: wait, value: "2500" }
-  - { expect: search_results, action: tap_at, target: { id: "Search" }, value: "ctx.post_point" }
+  - { expect: any_x, action: wait, value: "2500" }
+  - { expect: any_x, action: tap_at, target: { id: "action_bar_root" }, value: "ctx.post_point" }
   - { expect: tweet_detail, action: wait, value: "4000" }
-  # 点吸底内联回复栏, 聚焦 post-detail-reply-text-field 并弹起键盘
   - { expect: tweet_detail, action: tap_at, target: { id: "PostDetail" }, value: "{\"x\":500,\"y\":2110}" }
   - { expect: tweet_detail, action: wait, value: "1800" }
   - { expect: tweet_detail, action: set_text, target: { id: "post-detail-reply-text-field" }, value: "package.text" }
   - { expect: tweet_detail, action: wait, value: "800" }
-  # 收键盘, 内联栏折叠为单行 (文本保留)
   - { expect: tweet_detail, action: back }
   - { expect: tweet_detail, action: wait, value: "1500" }
-  # 点折叠栏右侧 (976,2151) -> 打开完整编辑器, 文本保留
   - { expect: tweet_detail, action: tap_at, target: { id: "PostDetail" }, value: "{\"x\":976,\"y\":2151}" }
   - { expect: composer, action: wait, value: "3000" }
-  # 全屏 composer 右上"回复"按钮发送
   - { expect: composer, action: tap_at, target: { id: "ComposerRoot" }, value: "{\"x\":964,\"y\":176}", side_effect: true }
   - { expect: tweet_detail, action: wait, value: "6000", verify: true }
 known_interrupts:
