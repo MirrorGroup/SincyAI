@@ -279,11 +279,15 @@ def phase_post(st):
             continue
         cand.append(parts[0])
     if not cand:
-        # 内容池见底: 用品牌口吻现生成一篇真实内容
+        # 内容池见底: 用品牌口吻现生成一篇真实内容 (随机主题 + 排除已发内容防重复)
         log("post: approved pool empty/filtered, generating fresh content")
+        topics = ["AI 工具效率", "自媒体运营心得", "今天遇到的小事", "科技观察", "摸鱼日常",
+                  "粉丝增长经验", "AI 圈新闻吐槽", "通勤路上看到的", "最近在追的剧/番", "数码好物"]
+        recent = st.get("recent_post_texts", [])
         prompt = ("你是X账号@%s (Mandy) 的运营博主，AI 自媒体/AI Agent 赛道，说话像真人、口语化、有情绪，"
-                  "60-120 字，可以带 1 个话题标签，话题围绕 AI 工具/效率/自媒体运营/科技观察，"
-                  "禁止出现 测试/test/验证/agent 等字样。只输出正文。" % ACCOUNT)
+                  "60-120 字，可以带 1 个话题标签。本次话题: %s。"
+                  "禁止出现 测试/test/验证/agent 等字样；不要写得和以下已发内容雷同: %s。只输出正文。"
+                  % (ACCOUNT, random.choice(topics), "；".join(recent[-5:])))
         r = api("/ai/generate", {"prompt": prompt, "max_tokens": 260,
                                  "save_as_package": {"brand_id": BRAND, "platform": "x", "action": "publish_post"}})
         pid = r.get("package_id")
@@ -306,6 +310,9 @@ def phase_post(st):
         ledger_add("publish_post", None, tid, ref=pid) if False else None
         st.setdefault("used_packages", []).append(pid)
         st["last_post_at"] = now.isoformat()
+        txt = q1(f"SELECT left(text_content,120) FROM publishing_packages WHERE id='{pid}';")
+        st.setdefault("recent_post_texts", []).append(txt)
+        st["recent_post_texts"] = st["recent_post_texts"][-8:]
         save_campaign_state(st)
 
 
