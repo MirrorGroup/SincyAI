@@ -264,9 +264,12 @@ def phase_post(st):
             return
     # 选一个未用过的 approved 工厂内容包
     used = set(st.get("used_packages", []))
-    rows = psql(f"""SELECT id::text FROM publishing_packages
-WHERE platform='x' AND action='publish_post' AND approval_status='approved' ORDER BY created_at ASC;""")
-    cand = [l.strip() for l in rows.splitlines()[1:] if l.strip() and l.strip() not in used]
+    with open("D:/tmp/xops_q.sql", "w", encoding="utf-8") as f:
+        f.write("SET client_encoding TO 'UTF8';\nSELECT id::text FROM publishing_packages\n"
+                "WHERE platform='x' AND action='publish_post' AND approval_status='approved' ORDER BY created_at ASC;")
+    with open("D:/tmp/xops_q.sql", "rb") as fin:
+        rows = subprocess.run([PSQL[0], "-t", "-A", PSQL[1]], stdin=fin, capture_output=True, env=ENV).stdout.decode("utf-8", "replace")
+    cand = [l.strip() for l in rows.splitlines() if l.strip() and l.strip() != "SET" and l.strip() not in used]
     if not cand:
         log("post: no unused approved package")
         return
