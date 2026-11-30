@@ -52,7 +52,7 @@ QUERIES = ["%23%E4%BA%92%E5%85%B3", "%23%E4%BA%92%E7%B2%89", "%23%E4%BA%92fo",
 
 ADAPTERS = {"publish": ("publish_post", 11), "follow": ("follow_profile", 3),
             "reply": ("mutual_reply", 19), "reply_mention": ("reply_mention", 1),
-            "read_mentions": ("read_mentions", 2)}
+            "read_mentions": ("read_mentions", 6)}
 
 
 def log(msg):
@@ -182,13 +182,19 @@ VALUES ('{AGENCY}','x_ops','{v}',now())
 ON CONFLICT (agency_id, key) DO UPDATE SET value=EXCLUDED.value, updated_at=now();""")
 
 
-def wait_fg_twitter(timeout=25):
+def wait_fg_twitter(timeout=30):
+    """以 a11y 服务视角为准 (logcat SincyA11y snapshot 的 fg=), 与设备端看到的一致。"""
     t0 = time.time()
     while time.time() - t0 < timeout:
-        out = subprocess.run(ADB + ["shell", "dumpsys", "window"], capture_output=True, env=ENV)
-        line = [l for l in out.stdout.decode("utf-8", "replace").splitlines() if "mCurrentFocus" in l]
-        if line and "com.twitter.android" in line[0]:
+        out = subprocess.run(ADB + ["logcat", "-d", "-s", "SincyA11y"], capture_output=True, env=ENV)
+        lines = [l for l in out.stdout.decode("utf-8", "replace").splitlines() if "snapshot windows" in l]
+        if lines and "fg=com.twitter.android" in lines[-1]:
             return True
+        out2 = subprocess.run(ADB + ["shell", "dumpsys", "window"], capture_output=True, env=ENV)
+        line = [l for l in out2.stdout.decode("utf-8", "replace").splitlines() if "mCurrentFocus" in l]
+        if not (line and "com.twitter.android" in line[0]):
+            adb("am", "start", "-a", "android.intent.action.VIEW", "-d", "https://x.com/home",
+                "-p", "com.twitter.android")
         time.sleep(2)
     return False
 
@@ -327,65 +333,45 @@ def phase_mentions(st):
     last = st.get("last_mentions_at")
     if last and (datetime.now() - datetime.fromisoformat(last)).total_seconds() < random.uniform(*MENTION_GAP):
         return
+    # 抓通知页 (uiautomator 直抓, 不走 a11y 快照, 避开 MIUI 滞后问题)
     open_url("https://x.com/notifications")
-    time.sleep(7)
+    time.sleep(9)
     wait_fg_twitter()
-    action, ver = ADAPTERS["read_mentions"]
-    tid = dispatch(action, ver, None, {"adapter": "x.read_mentions"}, f"ops-mentions-{uuid.uuid4().hex[:8]}")
-    s = poll(tid, timeout=120)
-    log(f"read_mentions task -> {s}")
+    time.sleep(2)
+    mentions = dump_posts()
+    if not mentions:  # 页面未加载好, 再等一次
+        time.sleep(6)
+        mentions = dump_posts()
     st["last_mentions_at"] = datetime.now().isoformat()
     save_campaign_state(st)
-    if s not in ("COMPLETED", "VERIFICATIONPENDING"):
-        return
-    cap = task_captured(tid)
-    raw = cap.get("mentions", "")
-    n_new = 0
-    for line in raw.splitlines():
-        parts = line.split("|")
-        if len(parts) < 3:
-            continue
-        handle, post_id, text = parts[0].strip(), parts[1].strip(), "|".join(parts[2:]).strip()
-        if not handle.startswith("@"):
-            continue
-        try:
-            psql(f"""INSERT INTO social_mentions (agency_id, employee_id, platform, account_id, author_handle, post_id, text, kind, observed_at)
-VALUES ('{AGENCY}','{EMP}','x','{BRAND}','{handle}',{'NULL' if not post_id else "'"+post_id+"'"},'{text.replace(chr(39), chr(39)*2)}','mention',now())
-ON CONFLICT DO NOTHING;""")
-            n_new += 1
-        except RuntimeError:
-            pass
-    log(f"mentions harvested: {n_new} new rows")
-    # 回复未回复的留言, 同一作者 12h 内只回一次
-    rows = psql(f"""SELECT author_handle, post_id, left(text,200) FROM social_mentions
-WHERE platform='x' AND account_id='{BRAND}' AND replied=false ORDER BY observed_at DESC LIMIT 20;""")
-    for line in rows.splitlines()[1:]:
-        cells = [c.strip() for c in line.split("|")]
-        if len(cells) < 3:
-            continue
-        handle, post_id, text = cells[0], cells[1], cells[2]
+    log(f"mentions scraped: {len(mentions)} posts")
+    for m in mentions[:10]:
+        handle, text, point = m["handle"], m["text"], m["point"]
         if handle == "@" + ACCOUNT or recent_reply_to(handle, REPLY_COOLDOWN_H):
             continue
-        if not post_id:
-            continue
-        prompt = ("你是X账号@%s, 口语化像真人。别人在帖子里提到你/回复你: 「%s」 。"
+        try:
+            psql(f"""INSERT INTO social_mentions (agency_id, employee_id, platform, account_id, author_handle, text, kind, observed_at)
+VALUES ('{AGENCY}','{EMP}','x','{BRAND}','{handle}','{text[:180].replace(chr(39), chr(39)*2)}','mention',now())
+ON CONFLICT DO NOTHING;""")
+        except RuntimeError:
+            pass
+        prompt = ("你是X账号@%s, 口语化像真人。搜索结果里这条提到你/与你相关: 「%s」。"
                   "写一条20-60字中文回复, 走心、针对对方说的内容, 不要硬广。只输出正文。" % (ACCOUNT, text[:200]))
         r = api("/ai/generate", {"prompt": prompt, "max_tokens": 220,
                                  "save_as_package": {"brand_id": BRAND, "platform": "x", "action": "reply_comment"}})
         pid = r.get("package_id")
         log(f"mention from {handle}: reply pkg={pid} text={r.get('text','')[:40]}")
-        open_url(f"https://x.com/{handle.lstrip('@')}/status/{post_id}")
-        time.sleep(7)
-        wait_fg_twitter()
-        action, ver = ADAPTERS["reply_mention"]
-        tid = dispatch(action, ver, pid, {"adapter": "x.reply_mention", "target_handle": handle},
+        # 在搜索页点开该帖, 走已验证的 v19 回复链路
+        action, ver = ADAPTERS["reply"]
+        tid = dispatch(action, ver, pid, {"adapter": "x.mutual_reply",
+                                          "post_point": json.dumps(point), "target_handle": handle},
                        f"ops-mention-reply-{handle}-{uuid.uuid4().hex[:8]}")
         s = poll(tid)
         log(f"reply_mention {handle} task -> {s}")
         if s in ("COMPLETED", "VERIFICATIONPENDING"):
-            ledger_add("reply_mention", handle, tid, ref=post_id)
+            ledger_add("reply_mention", handle, tid)
             psql(f"""UPDATE social_mentions SET replied=true, replied_at=now(), task_id='{tid}'
-WHERE platform='x' AND account_id='{BRAND}' AND author_handle='{handle}' AND post_id='{post_id}';""")
+WHERE platform='x' AND account_id='{BRAND}' AND author_handle='{handle}' AND replied=false;""")
             bump_ledger("reply_mention")
             time.sleep(random.uniform(20, 45))
 

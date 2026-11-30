@@ -1,25 +1,21 @@
-# X 提及/回复只读抓取 v2: 入口放宽到任意 X 页 (action_bar_root), 先点底部导航"通知",
-#   再进"回复"子 tab, read capture "mentions" (每行 handle|post_id|text)。
-# 纯读、无 side_effect; challenge 一律 WAITING_USER。
+# X 提及/回复只读抓取 v6: 编排器用 deep link (NEW_TASK|CLEAR_TOP) 直接打开
+#   /notifications; 适配器从通知页开始, 坐标点"提及"tab (543,314), read capture
+#   "mentions" (每行 handle|post_id|text)。纯读、无 side_effect。
+# 注意: 不要点底部导航 (y>2150 是 MIUI 手势区, 点了会回主屏)。
 adapter: x.read_mentions
-version: 2
+version: 6
 app: { package: com.twitter.android, version_range: ">=10.0" }
 screens:
-  any_x:
-    anchors:
-      - { id: "action_bar_root" }
   notifications:
     anchors:
-      - { text_any: ["通知", "Notifications"] }
-      - { text_any: ["提及", "Mentions", "回复", "Replies"] }
+      - { text_any: ["全部", "提及", "已认证", "通知", "Notifications"] }
+      - { id: "action_bar_root" }
   challenge:
     anchors:
       - { text_any: ["人机验证", "Verify you are human", "unusual activity", "安全验证"] }
 flow:
-  - { expect: any_x, action: wait, value: "3000" }
-  - { expect: any_x, action: tap, target: { text_any: ["通知", "Notifications", "通知标签"] } }
+  - { expect: notifications, action: wait, value: "4000" }
+  - { expect: notifications, action: tap_at, target: { text_any: ["全部", "提及", "通知"] }, value: "{\"x\":543,\"y\":314}" }
   - { expect: notifications, action: wait, value: "3000" }
-  - { expect: notifications, action: tap, target: { text_any: ["回复", "Replies", "提及", "Mentions"] } }
-  - { expect: notifications, action: wait, value: "2500" }
-  - { expect: notifications, action: read, target: { near_text_any: ["回复", "Replies", "提及", "Mentions"] }, capture: "mentions" }
+  - { expect: notifications, action: read, target: { near_text_any: ["提及", "Mentions"] }, capture: "mentions" }
   - { expect: notifications, action: wait, value: "1000" }
