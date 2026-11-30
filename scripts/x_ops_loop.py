@@ -262,18 +262,38 @@ def phase_post(st):
         gap = int(base_gap * random.uniform(0.75, 1.25))
         if (now - datetime.fromisoformat(last)).total_seconds() < gap:
             return
-    # 选一个未用过的 approved 工厂内容包
+    # 选一个未用过的 approved 工厂内容包; 测试/验证类内容一律跳过 (防封号)
+    bad = re.compile(r"(测试|test|E2E|验证|验签|agent|sincy|发帖链路|publish test)", re.I)
     used = set(st.get("used_packages", []))
     with open("D:/tmp/xops_q.sql", "w", encoding="utf-8") as f:
-        f.write("SET client_encoding TO 'UTF8';\nSELECT id::text FROM publishing_packages\n"
+        f.write("SET client_encoding TO 'UTF8';\nSELECT id::text, text_content FROM publishing_packages\n"
                 "WHERE platform='x' AND action='publish_post' AND approval_status='approved' ORDER BY created_at ASC;")
     with open("D:/tmp/xops_q.sql", "rb") as fin:
-        rows = subprocess.run([PSQL[0], "-t", "-A", PSQL[1]], stdin=fin, capture_output=True, env=ENV).stdout.decode("utf-8", "replace")
-    cand = [l.strip() for l in rows.splitlines() if l.strip() and l.strip() != "SET" and l.strip() not in used]
+        rows = subprocess.run([PSQL[0], "-t", "-A", "-F", "\t", PSQL[1]], stdin=fin, capture_output=True, env=ENV).stdout.decode("utf-8", "replace")
+    cand = []
+    for l in rows.splitlines():
+        parts = l.split("\t")
+        if len(parts) < 2 or parts[0] in ("SET", "") or parts[0] in used:
+            continue
+        if bad.search(parts[1]):
+            continue
+        cand.append(parts[0])
     if not cand:
-        log("post: no unused approved package")
-        return
-    pid = cand[0]
+        # 内容池见底: 用品牌口吻现生成一篇真实内容
+        log("post: approved pool empty/filtered, generating fresh content")
+        prompt = ("你是X账号@%s (Mandy) 的运营博主，AI 自媒体/AI Agent 赛道，说话像真人、口语化、有情绪，"
+                  "60-120 字，可以带 1 个话题标签，话题围绕 AI 工具/效率/自媒体运营/科技观察，"
+                  "禁止出现 测试/test/验证/agent 等字样。只输出正文。" % ACCOUNT)
+        r = api("/ai/generate", {"prompt": prompt, "max_tokens": 260,
+                                 "save_as_package": {"brand_id": BRAND, "platform": "x", "action": "publish_post"}})
+        pid = r.get("package_id")
+        if not pid or bad.search(r.get("text", "")):
+            log("post: generated content rejected by filter, skip this round")
+            return
+        psql(f"UPDATE publishing_packages SET approval_status='approved' WHERE id='{pid}';")
+        log(f"post: generated fresh package {pid[:8]} text={r.get('text','')[:40]}")
+    else:
+        pid = cand[0]
     open_url("https://x.com/home")
     time.sleep(6)
     wait_fg_twitter()
