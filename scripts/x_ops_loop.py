@@ -64,7 +64,7 @@ def psql(sql):
     with open("D:/tmp/xops_q.sql", "w", encoding="utf-8") as f:
         f.write("SET client_encoding TO 'UTF8';\n" + sql)
     with open("D:/tmp/xops_q.sql", "rb") as fin:
-        out = subprocess.run(PSQL, stdin=fin, capture_output=True, env=ENV)
+        out = subprocess.run([PSQL[0], "-v", "ON_ERROR_STOP=1", PSQL[1]], stdin=fin, capture_output=True, env=ENV)
     if out.returncode != 0:
         raise RuntimeError(out.stderr.decode("utf-8", "replace")[:400])
     return out.stdout.decode("utf-8", "replace")
@@ -162,7 +162,7 @@ def ledger_add(action, handle, task_id, ref=None):
     ref = f"'{ref}'" if ref else "NULL"
     psql(f"""INSERT INTO action_ledger (agency_id, employee_id, platform, account_id, playbook, action, target_handle, target_ref, device_task_id, done_at, day_bucket)
 VALUES ('{AGENCY}','{EMP}','x','{BRAND}','x_ops','{action}','{handle}',{ref},'{task_id}',now(),CURRENT_DATE)
-ON CONFLICT (platform, account_id, action, target_handle) DO NOTHING;""")
+ON CONFLICT (platform, account_id, action, target_handle) WHERE target_handle IS NOT NULL DO NOTHING;""")
 
 
 def recent_reply_to(handle, hours):
@@ -308,6 +308,28 @@ def phase_follow(st):
         h = p["handle"]
         if h == "@" + ACCOUNT or ledger_has("follow", h):
             continue
+        # 第一步: 在其互关帖下留言 (内容结合帖子正文生成), 走已验证的 v19 回复链路
+        prompt = ("你是X账号@%s, 口语化像真人。对方发了互关/交友帖: 「%s」。"
+                  "写一条20-60字中文回复, 走心、与帖子内容相关、自然带互关。只输出正文。"
+                  % (ACCOUNT, p["text"][:200]))
+        r = api("/ai/generate", {"prompt": prompt, "max_tokens": 220,
+                                 "save_as_package": {"brand_id": BRAND, "platform": "x", "action": "reply_comment"}})
+        pid = r.get("package_id")
+        log(f"reply on {h}'s post pkg={pid} text={r.get('text','')[:40]}")
+        action, ver = ADAPTERS["reply"]
+        tid = dispatch(action, ver, pid, {"adapter": "x.mutual_reply",
+                                          "post_point": json.dumps(p["point"]), "target_handle": h},
+                       f"ops-reply-{h}-{uuid.uuid4().hex[:8]}")
+        s = poll(tid)
+        log(f"reply on {h} task -> {s}")
+        if s not in ("COMPLETED", "VERIFICATIONPENDING"):
+            if s == "WAITING_USER":
+                log(f"reply {h} hit challenge -> WAITING_USER, stop this round")
+                return
+            continue  # 留言失败跳过这个人, 不影响后面的关注节奏
+        ledger_add("reply_comment", h, tid)
+        time.sleep(random.uniform(8, 20))
+        # 第二步: 进其主页关注
         open_url("https://x.com/" + h.lstrip("@"))
         time.sleep(6)
         wait_fg_twitter()
@@ -319,6 +341,7 @@ def phase_follow(st):
         log(f"follow {h} task -> {s}")
         if s in ("COMPLETED", "VERIFICATIONPENDING"):
             bump_ledger("follow")
+            bump_ledger("reply_comment")
             ledger_add("follow", h, tid)
             st["last_follow_at"] = datetime.now().isoformat()
             st["qidx"] = (st.get("qidx", 0) + 1) % len(QUERIES)
@@ -341,6 +364,11 @@ def phase_mentions(st):
     time.sleep(9)
     wait_fg_twitter()
     time.sleep(2)
+    # 先滚两屏, 把"回复了你"的通知滚进可视区再抓 (只抓顶部会漏)
+    for _ in range(2):
+        tid = dispatch("scroll_any", 1, None, {"adapter": "x.scroll_any"}, f"ops-scroll-{uuid.uuid4().hex[:8]}")
+        poll(tid, timeout=90)
+        time.sleep(2)
     mentions = dump_posts()
     if not mentions:  # 页面未加载好, 再等一次
         time.sleep(6)
@@ -380,6 +408,11 @@ WHERE platform='x' AND account_id='{BRAND}' AND author_handle='{handle}' AND rep
 
 
 def main():
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     log(f"x_ops_loop start: posts/day={POSTS_PER_DAY} follow_goal={FOLLOW_GOAL} cap/day={FOLLOW_DAILY_CAP} cooldown={REPLY_COOLDOWN_H}h")
     while True:
         try:

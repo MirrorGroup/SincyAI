@@ -1,0 +1,19 @@
+# 通用滚动: 任意 X 页向上滑两次加载更多 (通知列表/时间线通用)
+adapter: x.scroll_any
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  any_x:
+    anchors:
+      - { id: "action_bar_root" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: any_x, action: wait, value: "2000" }
+  - { expect: any_x, action: swipe_path, target: { id: "action_bar_root" }, value: "{\"x1\":540,\"y1\":1800,\"x2\":540,\"y2\":500,\"ms\":400}" }
+  - { expect: any_x, action: wait, value: "1500" }
+  - { expect: any_x, action: swipe_path, target: { id: "action_bar_root" }, value: "{\"x1\":540,\"y1\":1800,\"x2\":540,\"y2\":500,\"ms\":400}" }
+  - { expect: any_x, action: wait, value: "1500" }
