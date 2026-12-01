@@ -481,7 +481,7 @@ def main():
         try:
             st = campaign_state()
             pu = st.get("paused_until")
-            if pu and datetime.fromisoformat(pu) > datetime.now():
+            if pu and datetime.fromisoformat(pu).replace(tzinfo=None) > datetime.now():
                 time.sleep(60)
                 continue
             phase_post(st)
