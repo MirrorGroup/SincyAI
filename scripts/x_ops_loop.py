@@ -244,6 +244,8 @@ def dump_posts():
             continue
         l, tp, r, bo = map(int, m.groups())
         pt = {"x": min(l + 80, r - 20), "y": (tp + bo) // 2}
+        if not (250 < pt["y"] < 1850):  # 太靠边的帖子点进动作行/手势区, 跳过
+            continue
         out.append({"handle": p["handle"], "text": p["cands"][0][1][:300], "point": pt})
     return out
 
@@ -397,6 +399,10 @@ def phase_follow(st):
     open_url("https://x.com/search?q=" + q + "&f=live")
     time.sleep(8)
     wait_fg_twitter()
+    # 滚一屏让帖子落在屏幕中部可点击区 (顶/底边缘的帖子点击易落到动作行)
+    tid = dispatch("scroll_any", 1, None, {"adapter": "x.scroll_any"}, f"ops-scroll-{uuid.uuid4().hex[:8]}")
+    poll(tid, timeout=90)
+    time.sleep(2)
     posts = dump_posts()
     random.shuffle(posts)
     did = 0
