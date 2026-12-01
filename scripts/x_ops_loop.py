@@ -244,6 +244,28 @@ def dump_posts():
 
 # ---------------- 三条工作流 ----------------
 
+def human_dwell(text, where):
+    """模拟人类阅读停留: 停留时长与内容长度成正比 (中文休闲阅读约 3-4 字/秒), 加随机抖动。
+    纯 sleep 不滚动——滚动会让已抓取的 post_point 坐标失效。时长分布本身就是反检测信号。"""
+    n = len(text or "")
+    secs = min(30.0, max(4.0, n / 3.5)) * random.uniform(0.7, 1.6)
+    if random.random() < 0.25:  # 偶尔发呆走神
+        secs += random.uniform(2, 10)
+    log(f"dwell[{where}]: reading {n} chars ~{secs:.0f}s")
+    time.sleep(secs)
+
+
+def browse_home_first():
+    """先回首页随便刷一会儿再干正事, 像真人打开 app 的习惯动作。"""
+    open_url("https://x.com/home")
+    time.sleep(random.uniform(5, 12))
+    wait_fg_twitter(timeout=20)
+    if random.random() < 0.7:
+        tid = dispatch("scroll_any", 1, None, {"adapter": "x.scroll_any"}, f"ops-browse-{uuid.uuid4().hex[:8]}")
+        poll(tid, timeout=60)
+        time.sleep(random.uniform(3, 8))
+
+
 def phase_post(st):
     """发帖: 每日 POSTS_PER_DAY 条, 在活跃时段内均匀摊开 + 随机抖动。"""
     now = datetime.now()
@@ -357,6 +379,7 @@ def phase_follow(st):
     if last and (datetime.now() - datetime.fromisoformat(last)).total_seconds() < random.uniform(*FOLLOW_GAP):
         return
     q = QUERIES[st.get("qidx", 0) % len(QUERIES)]
+    browse_home_first()  # 先刷会儿首页, 再进搜索, 更像真人
     open_url("https://x.com/search?q=" + q + "&f=live")
     time.sleep(8)
     wait_fg_twitter()
@@ -366,6 +389,7 @@ def phase_follow(st):
         h = p["handle"]
         if h == "@" + ACCOUNT or ledger_has("follow", h):
             continue
+        human_dwell(p["text"], f"mutual:{h}")  # 回复前先"读一会儿"这条帖子
         # 第一步: 在其互关帖下留言 (内容结合帖子正文生成), 走已验证的 v19 回复链路
         prompt = ("你是X账号@%s, 口语化像真人。对方发了互关/交友帖: 「%s」。"
                   "写一条20-60字中文回复, 走心、与帖子内容相关、自然带互关。只输出正文。"
@@ -389,10 +413,11 @@ def phase_follow(st):
             continue  # 留言失败跳过这个人, 不影响后面的关注节奏
         ledger_add("reply_comment", h, tid)
         time.sleep(random.uniform(8, 20))
-        # 第二步: 进其主页关注
+        # 第二步: 进其主页, 先"看一会儿"主页再关注 (关注按钮在锚点上, 停留不影响坐标)
         open_url("https://x.com/" + h.lstrip("@"))
         time.sleep(6)
         wait_fg_twitter()
+        human_dwell("profile:" + h, f"profile:{h}")
         time.sleep(2)
         action, ver = ADAPTERS["follow"]
         tid = dispatch(action, ver, None, {"adapter": "x.follow_profile", "target_handle": h},
@@ -443,6 +468,7 @@ def phase_mentions(st):
         handle, text, point = m["handle"], m["text"], m["point"]
         if handle == "@" + ACCOUNT or recent_reply_to(handle, REPLY_COOLDOWN_H):
             continue
+        human_dwell(text, f"mention:{handle}")  # 回复前先"读"对方说的内容
         try:
             psql(f"""INSERT INTO social_mentions (agency_id, employee_id, platform, account_id, author_handle, text, kind, observed_at)
 VALUES ('{AGENCY}','{EMP}','x','{BRAND}','{handle}','{text[:180].replace(chr(39), chr(39)*2)}','mention',now())
