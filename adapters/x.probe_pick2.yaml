@@ -1,0 +1,19 @@
+# 探针: photo picker 本地照片页点第一张图后停住
+adapter: x.probe_pick2
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  anything:
+    anchors:
+      - { id: "ComposerRoot" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity"] }
+flow:
+  - { expect: anything, action: wait, value: "3000" }
+  - { expect: anything, action: tap_at, target: { id: "ComposerRoot" }, value: "{\"x\":540,\"y\":825}" }
+  - { expect: anything, action: wait, value: "3000" }
+  - { expect: anything, action: tap_at, target: { id: "ComposerRoot" }, value: "{\"x\":179,\"y\":1688}" }
+  - { expect: anything, action: wait, value: "5000", verify: true }

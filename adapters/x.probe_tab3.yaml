@@ -1,0 +1,17 @@
+# 探针: 任意 X 页点 (441,1128) 资料页回复 tab 后长等待
+adapter: x.probe_tab3
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  any_x:
+    anchors:
+      - { id: "action_bar_root" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: any_x, action: wait, value: "2500" }
+  - { expect: any_x, action: tap_at, target: { id: "action_bar_root" }, value: "{\"x\":441,\"y\":1128}" }
+  - { expect: any_x, action: wait, value: "25000" }

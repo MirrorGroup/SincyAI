@@ -94,7 +94,7 @@ object AdapterRuntime {
             append('\n')
             append("""{"action":"back"} | {"action":"close_dialog"} | {"action":"launch_app"} | {"action":"done"} | {"action":"done","answer":"..."} (report findings: e.g. the full text of a post you were asked to read) | {"action":"challenge","reason":"..."}""")
             append('\n')
-            append("RULES: (1) If a HISTORY line says screen UNCHANGED, do NOT repeat that action — scroll or pick a different target. ")
+            append("RULES: (1) If a HISTORY line says screen UNCHANGED or action FAILED, do NOT repeat that action — scroll or pick a different target. ")
             append("(2) When the GOAL is visibly achieved, reply {\"action\":\"done\"}. ")
             append("(3) Prefer tap_element with an idx from ELEMENTS (reliable); use tap_xy only for targets visible in the SCREENSHOT but missing from ELEMENTS. ")
             append("(4) If the screen shows the phone launcher / a different app than the goal needs (app was killed in background), reply {\"action\":\"launch_app\"} once to bring the target app back. ")

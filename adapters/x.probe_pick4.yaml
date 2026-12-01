@@ -1,0 +1,29 @@
+# 探针: 打开picker后点照片tab+第一张图, 停住看确认按钮
+adapter: x.probe_pick4
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  home:
+    anchors:
+      - { id: "scaffold_home_tabbed" }
+  composer:
+    anchors:
+      - { id: "ComposerRoot" }
+  picker:
+    anchors:
+      - { id: "ComposerRoot" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: home, action: wait, value: "3000" }
+  - { expect: home, action: tap_at, target: { id: "scaffold_home_tabbed" }, value: "{\"x\":964,\"y\":2012}" }
+  - { expect: composer, action: wait, value: "4000" }
+  - { expect: composer, action: tap_at, target: { id: "ComposerRoot" }, value: "{\"x\":64,\"y\":1468}" }
+  - { expect: picker, action: wait, value: "5000" }
+  - { expect: picker, action: tap_at, target: { id: "ComposerRoot" }, value: "{\"x\":406,\"y\":952}" }
+  - { expect: picker, action: wait, value: "2000" }
+  - { expect: picker, action: tap_at, target: { id: "ComposerRoot" }, value: "{\"x\":179,\"y\":1263}" }
+  - { expect: picker, action: wait, value: "5000", verify: true }

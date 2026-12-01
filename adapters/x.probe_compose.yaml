@@ -1,0 +1,25 @@
+# 探针: 打开全屏编辑器, 停住, 用于核验工具栏按钮坐标
+adapter: x.probe_compose
+version: 2
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  perm_dialog:
+    anchors:
+      - { id: "com.android.permissioncontroller:id/grant_dialog" }
+  home:
+    anchors:
+      - { id: "scaffold_home_tabbed" }
+  composer:
+    anchors:
+      - { id: "ComposerRoot" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: home, action: wait, value: "3000" }
+  - { expect: home, action: tap_at, target: { id: "scaffold_home_tabbed" }, value: "{\"x\":964,\"y\":2012}" }
+  - { expect: composer, action: wait, value: "4000" }
+  - { expect: composer, action: tap_at, target: { id: "ComposerRoot" }, value: "{\"x\":64,\"y\":1468}" }
+  - { expect: composer, action: wait, value: "7000", verify: true }

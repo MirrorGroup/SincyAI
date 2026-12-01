@@ -1,0 +1,21 @@
+# 探针: set_text 后直接点键盘开启状态下的发送区 [888,1981][964,2079] 中心 (926,2030)
+adapter: x.probe_send2
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  tweet_detail:
+    anchors:
+      - { id: "PostDetail" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: tweet_detail, action: wait, value: "2000" }
+  - { expect: tweet_detail, action: tap_at, target: { id: "PostDetail" }, value: "{\"x\":500,\"y\":2110}" }
+  - { expect: tweet_detail, action: wait, value: "1500" }
+  - { expect: tweet_detail, action: set_text, target: { id: "post-detail-reply-text-field" }, value: "package.text" }
+  - { expect: tweet_detail, action: wait, value: "800" }
+  - { expect: tweet_detail, action: tap_at, target: { id: "PostDetail" }, value: "{\"x\":926,\"y\":2030}", side_effect: true }
+  - { expect: tweet_detail, action: wait, value: "6000" }

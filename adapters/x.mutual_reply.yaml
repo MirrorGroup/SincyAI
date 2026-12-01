@@ -1,10 +1,10 @@
-# X 回复 v19 (留言/提及回复通用版, 已真机验证发送链路): 任意列表页点帖后进入详情,
+# X 回复 v21 (留言/提及回复通用版, 已真机验证发送链路): 任意列表页点帖后进入详情,
 #   吸底内联栏聚焦 -> set_text -> back 收键盘 -> (976,2151) 开完整编辑器 ->
 #   ComposerRoot 右上"回复" (964,176) 发送。
 # 与 v18 同一条验证过的链路; v19 只是把入口从 search_results 放宽到任意 X 页
 #   (ctx.post_point 为帖子点击点, 由编排器从列表页 scrape 得到)。
 adapter: x.mutual_reply
-version: 20
+version: 21
 app:
   package: com.twitter.android
   version_range: ">=10.0"
@@ -28,7 +28,7 @@ screens:
 flow:
   - { expect: any_x, action: wait, value: "2500" }
   - { expect: any_x, action: tap_at, target: { id: "action_bar_root" }, value: "ctx.post_point" }
-  - { expect: tweet_detail, action: wait, value: "4000" }
+  - { expect: tweet_detail, action: wait, value: "6000" }
   - { expect: tweet_detail, action: tap_at, target: { id: "PostDetail" }, value: "{\"x\":500,\"y\":2110}" }
   - { expect: tweet_detail, action: wait, value: "1800" }
   - { expect: tweet_detail, action: set_text, target: { id: "post-detail-reply-text-field" }, value: "package.text" }

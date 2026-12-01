@@ -1,0 +1,17 @@
+# 探针: 点 (406,1128) 资料页"回复"tab 容器中心 后长等待
+adapter: x.probe_tab4
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  any_x:
+    anchors:
+      - { id: "action_bar_root" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: any_x, action: wait, value: "3000" }
+  - { expect: any_x, action: tap_at, target: { id: "action_bar_root" }, value: "{\"x\":406,\"y\":1128}" }
+  - { expect: any_x, action: wait, value: "20000" }

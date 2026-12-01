@@ -1,0 +1,22 @@
+adapter: x.probe_tap
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  perm_dialog:
+    anchors:
+      - { id: "com.android.permissioncontroller:id/grant_dialog" }
+  tweet_detail:
+    anchors:
+      - { id: "PostDetail" }
+  anything:
+    anchors:
+      - { id: "PostDetail" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity"] }
+flow:
+  - { expect: tweet_detail, action: wait, value: "3000" }
+  - { expect: tweet_detail, action: tap_at, target: { id: "PostDetail" }, value: "{\"x\":273,\"y\":2167}" }
+  - { expect: tweet_detail, action: wait, value: "8000", verify: true }

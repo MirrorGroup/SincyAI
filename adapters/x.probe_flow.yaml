@@ -1,0 +1,28 @@
+# 探针: 完整走到 set_text 后长等待, 由外部 dump 观察输入框与发送按钮状态
+# ctx.phase: focus | back | send
+adapter: x.probe_flow
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  any_x:
+    anchors:
+      - { id: "action_bar_root" }
+  search_results:
+    anchors:
+      - { id: "Search" }
+  tweet_detail:
+    anchors:
+      - { id: "PostDetail" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: search_results, action: wait, value: "2500" }
+  - { expect: search_results, action: tap_at, target: { id: "Search" }, value: "ctx.post_point" }
+  - { expect: tweet_detail, action: wait, value: "4000" }
+  - { expect: tweet_detail, action: tap_at, target: { id: "PostDetail" }, value: "{\"x\":500,\"y\":2110}" }
+  - { expect: tweet_detail, action: wait, value: "1800" }
+  - { expect: tweet_detail, action: set_text, target: { id: "post-detail-reply-text-field" }, value: "package.text" }
+  - { expect: tweet_detail, action: wait, value: "30000" }

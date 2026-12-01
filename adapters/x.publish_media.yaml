@@ -1,0 +1,49 @@
+# X 图文帖: home → FAB → 编辑器 → 输入正文 → 点媒体按钮 → 系统 photo picker 选第一张图 → 确认 → 发布
+# 真机核验 1080x2184 (X 12.45.1, MIUI 系统 photo picker 底部弹层):
+#   照片tab=(406,952) 合集=(757,952) 更多=(1007,952); 网格三列 x=[0,358][361,719][722,1080],
+#   行 y=[1084,1442][1445,1803][1806,2164], 第一张图=(179,1263)
+adapter: x.publish_media
+version: 2
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  perm_dialog:
+    anchors:
+      - { id: "com.android.permissioncontroller:id/grant_dialog" }
+  home:
+    anchors:
+      - { id: "scaffold_home_tabbed" }
+  composer:
+    anchors:
+      - { id: "ComposerRoot" }
+  picker:
+    anchors:
+      - { id: "ComposerRoot" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: home, action: wait, value: "3000" }
+  - { expect: home, action: tap_at, target: { id: "scaffold_home_tabbed" }, value: "{\"x\":964,\"y\":2012}" }
+  - { expect: composer, action: wait, value: "4000" }
+  # 输入正文
+  - { expect: composer, action: set_text, target: { id: "composer_text_field" }, value: "package.text" }
+  - { expect: composer, action: wait, value: "800" }
+  # 点工具栏第一个图标 = 媒体 (64,1468) → 打开系统 photo picker
+  - { expect: composer, action: tap_at, target: { id: "ComposerRoot" }, value: "{\"x\":64,\"y\":1468}" }
+  - { expect: picker, action: wait, value: "5000" }
+  # photo picker: 点"照片"tab (406,952) 确保本地图库
+  - { expect: picker, action: tap_at, target: { id: "ComposerRoot" }, value: "{\"x\":406,\"y\":952}" }
+  - { expect: picker, action: wait, value: "2000" }
+  # 点第一张图 (179,1263)
+  - { expect: picker, action: tap_at, target: { id: "ComposerRoot" }, value: "{\"x\":179,\"y\":1263}" }
+  - { expect: picker, action: wait, value: "2500" }
+  # 确认: 选中后右上角 (1007,952) 变为 完成/添加; side_effect
+  - { expect: picker, action: tap_at, target: { id: "ComposerRoot" }, value: "{\"x\":1007,\"y\":952}", side_effect: true }
+  - { expect: composer, action: wait, value: "4000" }
+  # 发布 (964,176); side_effect
+  - { expect: composer, action: tap_at, target: { id: "ComposerRoot" }, value: "{\"x\":964,\"y\":176}", side_effect: true }
+  - { expect: home, action: wait, value: "4000", verify: true }
+known_interrupts:
+  - { screen: perm_dialog, action: tap, target: { text_any: ["不允许", "Deny", "以后再说", "Not now"] } }

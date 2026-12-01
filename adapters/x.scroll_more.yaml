@@ -1,0 +1,20 @@
+# 探针: 搜索结果页向上滚动加载更多
+adapter: x.scroll_more
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  search_results:
+    anchors:
+      - { id: "Search" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: search_results, action: wait, value: "2000" }
+  - { expect: search_results, action: swipe_path, target: { id: "Search" }, value: "{\"x1\":540,\"y1\":1800,\"x2\":540,\"y2\":500,\"ms\":400}" }
+  - { expect: search_results, action: wait, value: "1500" }
+  - { expect: search_results, action: swipe_path, target: { id: "Search" }, value: "{\"x1\":540,\"y1\":1800,\"x2\":540,\"y2\":500,\"ms\":400}" }
+  - { expect: search_results, action: wait, value: "1500" }
+  - { expect: search_results, action: wait, value: "1000", verify: true }

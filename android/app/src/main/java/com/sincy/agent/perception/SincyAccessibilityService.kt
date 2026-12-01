@@ -57,16 +57,26 @@ class SincyAccessibilityService : AccessibilityService() {
          */
         fun currentSnapshotJson(withScreenshot: Boolean = false): String {
             val svc = instance ?: return EMPTY_SNAPSHOT
-            val root = svc.rootInActiveWindow ?: return EMPTY_SNAPSHOT
+            // 合并所有可访问窗口: 部分 App (如 X) 主内容不在 rootInActiveWindow 里,
+            // 只读 active window 会拿到残缺树 (uiautomator dump 走全窗口, 才能看到完整节点)。
+            val roots = try {
+                svc.windows.mapNotNull { it.root }.ifEmpty { listOfNotNull(svc.rootInActiveWindow) }
+            } catch (e: Exception) {
+                listOfNotNull(svc.rootInActiveWindow)
+            }
+            if (roots.isEmpty()) return EMPTY_SNAPSHOT
             return try {
-                summarize(root, withScreenshot = withScreenshot && ScreenCapture.isRunning())
+                summarize(roots, withScreenshot = withScreenshot && ScreenCapture.isRunning())
             } catch (e: Exception) {
                 android.util.Log.w("SincyAgent", "on-demand snapshot failed: ${e.message}")
                 EMPTY_SNAPSHOT
             } finally {
-                root.recycle()
+                roots.forEach { it.recycle() }
             }
         }
+
+        private fun svcRootPkg(): String =
+            instance?.rootInActiveWindow?.packageName?.toString() ?: ""
 
         /** Installed versionName of a package, for the adapter version_range guard. */
         fun installedVersion(packageName: String): String? {
@@ -158,7 +168,9 @@ class SincyAccessibilityService : AccessibilityService() {
                 val rid = node.viewIdResourceName
                 val hay = listOfNotNull(rid, node.text?.toString(), node.contentDescription?.toString()).joinToString(" ")
                 val idOk = id != null && rid != null &&
-                    (rid == id || rid.endsWith("/$id") || rid.endsWith(":$id"))
+                    (rid.equals(id, ignoreCase = true) ||
+                        rid.endsWith("/$id", ignoreCase = true) ||
+                        rid.endsWith(":$id", ignoreCase = true))
                 val textOk = text != null && (node.text?.toString() == text || node.contentDescription?.toString() == text)
                 val anyOk = textAny != null && textAny.any { hay.contains(it) }
                 if (onScreen && (idOk || textOk || anyOk || (id == null && text == null && textAny == null && node.isClickable))) {
@@ -248,19 +260,36 @@ class SincyAccessibilityService : AccessibilityService() {
 
         /** Set text into an editable node: focus + ACTION_SET_TEXT, clipboard paste as fallback. */
         private fun setText(svc: SincyAccessibilityService, target: JSONObject?, value: String): Boolean {
-            val root = svc.rootInActiveWindow ?: return false
-            var node = findNode(root, target)
-            if (node != null && node.className?.toString()?.endsWith("EditText") != true) {
-                // target matched a label/placeholder (e.g. 发布你的回复), not the input itself —
-                // use the focused editable node instead
-                node.recycle()
-                node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            // X 等 App 的输入框不在 rootInActiveWindow 里, 必须遍历所有窗口找可编辑节点
+            val roots = try {
+                svc.windows.mapNotNull { it.root }.ifEmpty { listOfNotNull(svc.rootInActiveWindow) }
+            } catch (e: Exception) { listOfNotNull(svc.rootInActiveWindow) }
+            if (roots.isEmpty()) return false
+            var node: AccessibilityNodeInfo? = null
+            for (root in roots) {
+                node = findNode(root, target)
+                if (node != null) {
+                    if (node.className?.toString()?.endsWith("EditText") != true) {
+                        // target matched a label/placeholder, not the input itself
+                        node.recycle(); node = null
+                    } else break
+                    if (node == null) {
+                        val f = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                        if (f != null) { node = f; break }
+                    }
+                } else {
+                    val f = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    if (f != null) { node = f; break }
+                }
             }
             if (node == null) {
-                // fall back to the currently focused editable node
-                node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                // last resort: any editable node in any window
+                outer@ for (root in roots) {
+                    val found = findEditable(root)
+                    if (found != null) { node = found; break@outer }
+                }
             }
-            if (node == null) { root.recycle(); return false }
+            if (node == null) { roots.forEach { it.recycle() }; return false }
             node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             val args = Bundle().apply {
                 putCharSequence(
@@ -275,8 +304,20 @@ class SincyAccessibilityService : AccessibilityService() {
                 cm.setPrimaryClip(ClipData.newPlainText("sincy", value))
                 node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
             }
-            root.recycle()
+            roots.forEach { it.recycle() }
             return true
+        }
+
+        private fun findEditable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            if (node.className?.toString()?.endsWith("EditText") == true) return node
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { c ->
+                    val r = findEditable(c)
+                    if (r != null) return r
+                    c.recycle()
+                }
+            }
+            return null
         }
 
         /** Real injected swipe (scroll) — legacy fixed path. */
@@ -313,7 +354,7 @@ class SincyAccessibilityService : AccessibilityService() {
             return svc.dispatchGesture(builder.build(), null, null)
         }
 
-        private fun summarize(root: AccessibilityNodeInfo, withScreenshot: Boolean = false): String {
+        private fun summarize(roots: List<AccessibilityNodeInfo>, withScreenshot: Boolean = false): String {
             val ids = JSONArray()
             val texts = JSONArray()
             val nodes = JSONArray()
@@ -353,12 +394,16 @@ class SincyAccessibilityService : AccessibilityService() {
                     node.getChild(i)?.let { walk(it, depth + 1) }
                 }
             }
-            walk(root, 0)
+            roots.forEach { walk(it, 0) }
+            val fg = try { svcRootPkg() } catch (_: Exception) { "?" }
+            android.util.Log.i("SincyA11y", "snapshot windows=${roots.size} fg=$fg texts=${texts.length()} ids=${ids.length()} nodes=${nodes.length()}")
+            android.util.Log.i("SincyA11y", "snapshot ids_sample=${ids.let { arr -> (0 until minOf(60, arr.length())).map { arr.optString(it) } }}")
             // 视觉通道: 只在明确需要 (agentic VLM 决策) 且已授权录屏时才抓帧, 不再挂在每条无障碍事件上
             val shot = if (withScreenshot) {
                 try { ScreenCapture.captureBase64Jpeg(marks = marks.ifEmpty { null }) } catch (_: Exception) { null }
             } else null
             return JSONObject()
+                .put("foreground", try { svcRootPkg() } catch (_: Exception) { "" })
                 .put("ids", ids)
                 .put("texts", texts)
                 .put("nodes", nodes)
@@ -372,10 +417,11 @@ class SincyAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        android.util.Log.i("SincyA11y", "onServiceConnected flags=0x${Integer.toHexString(serviceInfo.flags)} eventTypes=${serviceInfo.eventTypes}")
         // 有些 OEM 会忽略 XML 里的 accessibilityFlags, 运行时再 OR 一次, 保证
         // viewIdResourceName (所有 {id: ...} 锚点的依据) 一定可用
         serviceInfo = serviceInfo.apply {
-            flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+            flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         }
     }
 

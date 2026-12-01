@@ -55,7 +55,7 @@ QUERIES = ["%23%E4%BA%92%E5%85%B3", "%23%E4%BA%92%E7%B2%89", "%23%E4%BA%92fo",
            "%23%E8%93%9DV%E4%BA%92%E5%85%B3"]
 
 ADAPTERS = {"publish": ("publish_post", 13), "follow": ("follow_profile", 4),
-            "reply": ("mutual_reply", 20), "reply_mention": ("reply_mention", 2),
+            "reply": ("mutual_reply", 21), "reply_mention": ("reply_mention", 2),
             "read_mentions": ("read_mentions", 6)}
 
 
@@ -224,7 +224,7 @@ def dump_posts():
         if rid.endswith("timeline_post"):
             if cur:
                 posts.append(cur)
-            cur = {"handle": "", "cands": []}
+            cur = {"handle": "", "cands": [], "cell": b.group(1) if b else ""}
         elif cur is not None and v:
             if v.startswith("@"):
                 cur["handle"] = v
@@ -237,12 +237,19 @@ def dump_posts():
         if not p["cands"] or not p["handle"]:
             continue
         p["cands"].sort(reverse=True)
-        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", p["cands"][0][2])
-        if not m:
-            continue
-        l, tp, r, bo = map(int, m.groups())
-        out.append({"handle": p["handle"], "text": p["cands"][0][1][:300],
-                    "point": {"x": l + 80, "y": (tp + bo) // 2}})
+        # 点击点优先用整条帖子 cell 的上 1/3 中心 (避开底部按钮行、头像和正文里的链接),
+        # 比正文文字节点更稳定, 点哪儿都进详情
+        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", p["cell"]) if p.get("cell") else None
+        if m:
+            l, tp, r, bo = map(int, m.groups())
+            pt = {"x": (l + r) // 2, "y": tp + int((bo - tp) * 0.30)}
+        else:
+            m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", p["cands"][0][2])
+            if not m:
+                continue
+            l, tp, r, bo = map(int, m.groups())
+            pt = {"x": l + 80, "y": (tp + bo) // 2}
+        out.append({"handle": p["handle"], "text": p["cands"][0][1][:300], "point": pt})
     return out
 
 

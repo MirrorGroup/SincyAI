@@ -1,0 +1,17 @@
+# 探针: 收键盘状态点发送按钮 (976,2151)
+adapter: x.probe_send3
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  tweet_detail:
+    anchors:
+      - { id: "PostDetail" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: tweet_detail, action: wait, value: "1500" }
+  - { expect: tweet_detail, action: tap_at, target: { id: "PostDetail" }, value: "{\"x\":976,\"y\":2151}", side_effect: true }
+  - { expect: tweet_detail, action: wait, value: "6000" }

@@ -1,0 +1,25 @@
+# 探针: 详情页点操作栏回复按钮 -> 长等待观察全屏 composer
+adapter: x.probe_composer2
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  any_x:
+    anchors:
+      - { id: "action_bar_root" }
+  search_results:
+    anchors:
+      - { id: "Search" }
+  tweet_detail:
+    anchors:
+      - { id: "PostDetail" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: search_results, action: wait, value: "2500" }
+  - { expect: search_results, action: tap_at, target: { id: "Search" }, value: "ctx.post_point" }
+  - { expect: tweet_detail, action: wait, value: "4000" }
+  - { expect: tweet_detail, action: tap_at, target: { id: "PostDetail" }, value: "{\"x\":192,\"y\":1928}" }
+  - { expect: any_x, action: wait, value: "25000" }

@@ -1,0 +1,22 @@
+# 探针: 详情页点操作栏"回复"按钮, 看打开什么 (真机核验用)
+adapter: x.probe_replybtn
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  tweet_detail:
+    anchors:
+      - { id: "PostDetail" }
+  anything:
+    anchors:
+      - { id: "PostDetail" }
+      - { id: "ComposerRoot" }
+      - { id: "Search" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: tweet_detail, action: wait, value: "2000" }
+  - { expect: tweet_detail, action: tap_at, target: { id: "PostDetail" }, value: "{\"x\":192,\"y\":2137}" }
+  - { expect: anything, action: wait, value: "4000", verify: true }

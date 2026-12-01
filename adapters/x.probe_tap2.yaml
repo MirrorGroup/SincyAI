@@ -1,0 +1,23 @@
+# 探针2: 主界面点任意坐标(ctx.point)后停住, 用于核验弹菜单/面板坐标
+adapter: x.probe_tap2
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  perm_dialog:
+    anchors:
+      - { id: "com.android.permissioncontroller:id/grant_dialog" }
+  home:
+    anchors:
+      - { id: "scaffold_home_tabbed" }
+  anything:
+    anchors:
+      - { id: "scaffold_home_tabbed" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: home, action: wait, value: "3000" }
+  - { expect: home, action: tap_at, target: { id: "scaffold_home_tabbed" }, value: "ctx.point" }
+  - { expect: anything, action: wait, value: "6000", verify: true }

@@ -145,10 +145,16 @@ object SetupOps {
     }
 
     private fun launchApp(ctx: Context, packageName: String): Boolean {
+        // 优先走前台 Activity 启动 (绕过后台 startActivity 的 BAL 限制);
+        // Activity 不在前台时退回服务/上下文直接启动
+        val viaActivity = try {
+            com.sincy.agent.MainActivity.launchAppViaActivity(packageName)
+        } catch (_: Exception) { false }
+        if (viaActivity) { result(true, "launched $packageName via foreground activity"); return true }
         return try {
             val intent = ctx.packageManager.getLaunchIntentForPackage(packageName)
             if (intent == null) { result(false, "no launch intent for $packageName"); return false }
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
             ctx.startActivity(intent)
             result(true, "launched $packageName")
             true

@@ -128,9 +128,9 @@ fn challenge_screen_parks_task_for_human() {
 #[test]
 fn unknown_screens_exhaust_safe_recovery_then_drift_blocks() {
     let def = sample_def();
-    // home ok, then 5 unknown screens (recovery budget is 3)
+    // home ok, then plenty of unknown screens (recovery budget is 20)
     let mut screens = vec![home()];
-    screens.extend((0..5).map(|_| unknown()));
+    screens.extend((0..95).map(|_| unknown()));
     let mut io = ScriptedIo {
         screens,
         performed: vec![],
@@ -145,9 +145,17 @@ fn unknown_screens_exhaust_safe_recovery_then_drift_blocks() {
         rt.status
     );
     // step 0 performed its normal (non-side-effect) tap; all recovery actions were Back only
+    // recoveries alternate Wait (settle) + Back, never anything else
     assert!(
-        io.performed[1..].iter().all(|a| a.contains("Back")),
+        io.performed[1..]
+            .iter()
+            .all(|a| a.contains("Back") || a.contains("Wait")),
         "{:?}",
+        io.performed
+    );
+    assert!(
+        io.performed[1..].iter().filter(|a| a.contains("Back")).count() == 20,
+        "expected 20 safe recoveries, got {:?}",
         io.performed
     );
     assert!(!rt.side_effect_done);
@@ -276,7 +284,7 @@ fn x_publish_post_flow_executes_on_scripted_screens() {
     // v6 真机核验 flow: home(tap_at FAB) -> composer x3 -> tap_at post(side_effect) -> home(verify)
     let home = || {
         MockSnapshot::new(
-            vec!["home_navigation_bar_title".into()],
+            vec!["scaffold_home_tabbed".into()],
             vec!["Home".into()],
         )
     };

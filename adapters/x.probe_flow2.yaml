@@ -1,0 +1,26 @@
+# 探针: set_text -> back -> 长等待, 观察收键盘后发送按钮与文本是否还在
+adapter: x.probe_flow2
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  search_results:
+    anchors:
+      - { id: "Search" }
+  tweet_detail:
+    anchors:
+      - { id: "PostDetail" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: search_results, action: wait, value: "2500" }
+  - { expect: search_results, action: tap_at, target: { id: "Search" }, value: "ctx.post_point" }
+  - { expect: tweet_detail, action: wait, value: "4000" }
+  - { expect: tweet_detail, action: tap_at, target: { id: "PostDetail" }, value: "{\"x\":500,\"y\":2110}" }
+  - { expect: tweet_detail, action: wait, value: "1800" }
+  - { expect: tweet_detail, action: set_text, target: { id: "post-detail-reply-text-field" }, value: "package.text" }
+  - { expect: tweet_detail, action: wait, value: "800" }
+  - { expect: tweet_detail, action: back }
+  - { expect: tweet_detail, action: wait, value: "30000" }

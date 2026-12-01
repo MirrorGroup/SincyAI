@@ -1,0 +1,17 @@
+# 探针: 点资料页"回复"tab (441,1128) 后长等待
+adapter: x.probe_tab2
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  profile:
+    anchors:
+      - { text_any: ["编辑个人资料", "Edit profile"] }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: profile, action: wait, value: "2000" }
+  - { expect: profile, action: tap_at, target: { text: "回复" }, value: "{\"x\":441,\"y\":1128}" }
+  - { expect: profile, action: wait, value: "30000" }

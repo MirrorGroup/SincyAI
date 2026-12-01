@@ -430,12 +430,23 @@ fn run_agentic_loop(
     let mut prev_describe = String::new();
     let mut last_decision = String::new();
     let mut repeat_count = 0usize;
+    let mut consecutive_action_failures = 0usize;
+    let target_pkg = task_context
+        .as_ref()
+        .and_then(|c| c.get("app_package").and_then(|p| p.as_str()))
+        .or_else(|| params.get("target_package").and_then(|p| p.as_str()))
+        .unwrap_or("")
+        .to_string();
     for step in 1..=max_steps {
         let snap = io.snapshot();
         let describe = snap.describe();
-        // challenge screens park for a human without relying on the LLM
+        // challenge screens park for a human without relying on the LLM.
+        // 仅在目标 app 前台时扫描挑战词: 设置页/启动器也有"安全验证"之类的
+        // 标签, 不限定包名会把正常屏幕误判为挑战屏 (WAITING_USER 假阳性)
+        let fg = snap.fg_package();
+        let scan_challenge = fg.is_empty() || target_pkg.is_empty() || fg == target_pkg;
         for ct in &challenge_texts {
-            if snap.has_text(ct) {
+            if scan_challenge && snap.has_text(ct) {
                 return Ok(AdapterExecution {
                     outcome: TaskOutcome::WaitingUser(format!("challenge screen detected: {ct}")),
                     side_effect_done: false,
@@ -568,7 +579,19 @@ fn run_agentic_loop(
                         history.push(format!(
                             "step {step}: launch_app skipped: no target_package"
                         ));
+                        prev_describe = describe.clone();
                         continue;
+                    }
+                    // launch_app 不改变 prev_describe 时, 连续相同决策的死循环检测会被
+                    // 屏幕"看似变化"糊弄过去; 这里强制对齐, 并在重复 launch_app 时提醒 LLM
+                    let launch_repeats = history
+                        .iter()
+                        .filter(|h| h.contains("launch_app"))
+                        .count();
+                    if launch_repeats >= 2 {
+                        history.push(format!(
+                            "step {step}: launch_app 已执行 {launch_repeats} 次但屏幕仍不是目标 app — 可能 app 已在前台或后台启动受限。不要再 launch_app, 改用 tap_element 点屏幕上可见的目标, 或先 back 回主界面"
+                        ));
                     }
                     match io.perform_system_op(&SystemOp::LaunchApp {
                         package: pkg.clone(),
@@ -589,6 +612,7 @@ fn run_agentic_loop(
                             history.push(format!("step {step}: launch_app failed: {e}"));
                         }
                     }
+                    prev_describe = describe.clone();
                     continue;
                 }
                 // tap_element: Mobilerun-style tap by numbered interactive element
@@ -717,6 +741,7 @@ fn run_agentic_loop(
                 let vision = snap.image_base64().is_some();
                 match io.perform(&step_def) {
                     Ok(()) => {
+                        consecutive_action_failures = 0;
                         let desc = format!("step {step}: {a} {} vision={vision}", decision);
                         history.push(desc.clone());
                         prev_describe = describe.clone();
@@ -729,16 +754,32 @@ fn run_agentic_loop(
                         }));
                     }
                     Err(e) => {
-                        return Ok(AdapterExecution {
-                            outcome: TaskOutcome::NoSideEffectFailure(format!(
-                                "step {step} {a} failed: {e}"
-                            )),
-                            side_effect_done: false,
-                            events,
-                            captured: Default::default(),
-                            adapter_id: def.adapter.clone(),
-                            adapter_version: def.version as i32,
-                        });
+                        // DroidRun-style resilience: 单次动作失败不杀死闭环 —— 记入历史喂给
+                        // 下一步 LLM (它会换目标), 连续失败才放弃, 避免一次点空就烧掉整轮
+                        consecutive_action_failures += 1;
+                        let desc = format!(
+                            "step {step}: action {a} FAILED ({e}) — do NOT repeat it; pick another element from ELEMENTS or scroll"
+                        );
+                        history.push(desc.clone());
+                        events.push(ExecEvent::Step(StepOutcome {
+                            step_index: step,
+                            screen_id: "agentic".into(),
+                            action: None,
+                            side_effect: false,
+                            evidence: desc,
+                        }));
+                        if consecutive_action_failures >= 5 {
+                            return Ok(AdapterExecution {
+                                outcome: TaskOutcome::NoSideEffectFailure(format!(
+                                    "step {step}: 5 consecutive action failures, last: {a}: {e}"
+                                )),
+                                side_effect_done: false,
+                                events,
+                                captured: Default::default(),
+                                adapter_id: def.adapter.clone(),
+                                adapter_version: def.version as i32,
+                            });
+                        }
                     }
                 }
             }
@@ -790,6 +831,8 @@ pub struct ScriptedIo {
     pub system_results: VecDeque<Result<String, String>>,
     /// scripted LLM decisions for system.agentic; empty => immediate done
     pub llm_script: VecDeque<Result<serde_json::Value, String>>,
+    /// scripted perform() results; empty => all Ok
+    pub perform_results: VecDeque<Result<(), String>>,
 }
 
 impl ScriptedIo {
@@ -800,6 +843,7 @@ impl ScriptedIo {
             system_ops: vec![],
             system_results: VecDeque::new(),
             llm_script: VecDeque::new(),
+            perform_results: VecDeque::new(),
         }
     }
 }
@@ -831,7 +875,9 @@ impl PlatformIo for ScriptedIo {
     }
     fn perform(&mut self, step: &FlowStep) -> Result<(), String> {
         self.performed.push(format!("{:?}", step.action));
-        Ok(())
+        self.perform_results
+            .pop_front()
+            .unwrap_or_else(|| Ok(()))
     }
 }
 
@@ -853,7 +899,7 @@ mod tests {
         // v6 真机核验 flow: home(tap_at FAB) -> composer x3 -> tap_at post(side_effect) -> home(verify)
         let home = || {
             MockSnapshot::new(
-                vec!["home_navigation_bar_title".into()],
+                vec!["scaffold_home_tabbed".into()],
                 vec!["Home".into()],
             )
         };
@@ -872,6 +918,70 @@ mod tests {
             home(),
             home(),
         ]
+    }
+
+    const AGENTIC_YAML: &str = r#"
+adapter: system.agentic
+version: 1
+app: { package: com.twitter.android, version_range: ">=0" }
+screens: {}
+flow: []
+params:
+  max_steps: 10
+  target_package: com.twitter.android
+  allowed_actions: ["tap", "tap_element", "tap_xy", "set_text", "back", "wait", "launch_app"]
+  challenge_texts: ["人机验证", "unusual activity"]
+"#;
+
+    fn agentic_signed() -> (String, String) {
+        let def = AdapterDefinition::from_yaml(AGENTIC_YAML).unwrap();
+        let canonical = serde_json::to_string(&def).unwrap();
+        (canonical.clone(), sign_definition(KEY, &canonical))
+    }
+
+    #[test]
+    fn agentic_action_failure_recovers_then_done() {
+        // 第一次 tap 失败不应杀死闭环: 记入历史后继续, 第二步 done 正常收尾
+        let (yaml, sig) = agentic_signed();
+        let mut io = ScriptedIo::new(vec![
+            MockSnapshot::new(vec!["scaffold_home_tabbed".into()], vec![]),
+            MockSnapshot::new(vec!["scaffold_home_tabbed".into()], vec![]),
+        ]);
+        io.llm_script = vec![
+            Ok(serde_json::json!({"action":"tap_xy","x":540,"y":2000})),
+            Ok(serde_json::json!({"action":"done","answer":"ok"})),
+        ]
+        .into();
+        io.perform_results = vec![Err("gesture rejected".into())].into();
+        let ctx = serde_json::json!({"goal": "test", "app_package": "com.twitter.android"});
+        let ex = execute_signed_adapter_ctx(&yaml, &sig, KEY, "12.0", &mut io, 0, Some(ctx)).unwrap();
+        assert_eq!(ex.outcome, TaskOutcome::Success);
+        assert!(io
+            .performed
+            .iter()
+            .any(|p| p.contains("TapAt")));
+    }
+
+    #[test]
+    fn agentic_challenge_scan_scoped_to_target_app() {
+        // 前台不是目标 app 时, 屏幕上出现"人机验证"标签不应误判为挑战屏
+        let (yaml, sig) = agentic_signed();
+        let mut io = ScriptedIo::new(vec![MockSnapshot::new(vec![], vec!["人机验证".into()])
+            .with_fg("com.android.settings")]);
+        io.llm_script = vec![Ok(serde_json::json!({"action":"done"}))].into();
+        let ctx = serde_json::json!({"goal": "test", "app_package": "com.twitter.android"});
+        let ex = execute_signed_adapter_ctx(&yaml, &sig, KEY, "12.0", &mut io, 0, Some(ctx)).unwrap();
+        assert_eq!(ex.outcome, TaskOutcome::Success);
+    }
+
+    #[test]
+    fn agentic_challenge_in_target_app_parks_for_human() {
+        let (yaml, sig) = agentic_signed();
+        let mut io = ScriptedIo::new(vec![MockSnapshot::new(vec![], vec!["人机验证".into()])
+            .with_fg("com.twitter.android")]);
+        let ctx = serde_json::json!({"goal": "test", "app_package": "com.twitter.android"});
+        let ex = execute_signed_adapter_ctx(&yaml, &sig, KEY, "12.0", &mut io, 0, Some(ctx)).unwrap();
+        assert!(matches!(ex.outcome, TaskOutcome::WaitingUser(_)));
     }
 
     #[test]

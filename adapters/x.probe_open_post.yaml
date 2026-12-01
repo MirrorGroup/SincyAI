@@ -1,0 +1,27 @@
+# 探针: 从搜索结果打开首帖详情页 (仅用于真机核验坐标)
+adapter: x.probe_open_post
+version: 3
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  perm_dialog:
+    anchors:
+      - { id: "com.android.permissioncontroller:id/grant_dialog" }
+  search_results:
+    anchors:
+      - { id: "Search" }
+  tweet_detail:
+    anchors:
+      - { id: "PostDetail" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: search_results, action: wait, value: "2500" }
+  - { expect: search_results, action: tap_at, target: { id: "Search" }, value: "{\"x\":540,\"y\":620}" }
+  - { expect: tweet_detail, action: wait, value: "3000" }
+  - { expect: tweet_detail, action: tap_at, target: { id: "PostDetail" }, value: "{\"x\":540,\"y\":2166}" }
+  - { expect: tweet_detail, action: wait, value: "8000", verify: true }
+known_interrupts:
+  - { screen: perm_dialog, action: tap, target: { text_any: ["不允许", "Deny", "以后再说", "Not now"] } }

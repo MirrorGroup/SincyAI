@@ -17,6 +17,12 @@ use crate::version_range::VersionRange;
 pub trait ScreenSnapshot {
     fn has_node_with_id(&self, id: &str) -> bool;
     fn has_text(&self, text: &str) -> bool;
+    /// Foreground package of the snapshot; empty when the runtime doesn't expose it.
+    /// Used to scope challenge detection to the target app (settings/launcher pages
+    /// can carry labels like 安全验证 that would otherwise false-positive).
+    fn fg_package(&self) -> String {
+        String::new()
+    }
     /// Human/LLM-readable summary of the current screen (ids/texts/bounds), redacted.
     fn describe(&self) -> String {
         String::new()
@@ -45,16 +51,21 @@ pub struct MockSnapshot {
     node_ids: Vec<String>,
     texts: Vec<String>,
     nodes: Vec<crate::scanner::NodeView>,
+    fg: String,
 }
 
 impl MockSnapshot {
     pub fn new(node_ids: Vec<String>, texts: Vec<String>) -> Self {
-        Self { node_ids, texts, nodes: Vec::new() }
+        Self { node_ids, texts, nodes: Vec::new(), fg: String::new() }
     }
     pub fn with_nodes(nodes: Vec<crate::scanner::NodeView>) -> Self {
         let node_ids = nodes.iter().map(|n| n.id.clone()).collect();
         let texts = nodes.iter().map(|n| n.text.clone()).collect();
-        Self { node_ids, texts, nodes }
+        Self { node_ids, texts, nodes, fg: String::new() }
+    }
+    pub fn with_fg(mut self, fg: &str) -> Self {
+        self.fg = fg.to_string();
+        self
     }
 }
 
@@ -70,6 +81,9 @@ impl ScreenSnapshot for MockSnapshot {
     }
     fn nodes(&self) -> Vec<crate::scanner::NodeView> {
         self.nodes.clone()
+    }
+    fn fg_package(&self) -> String {
+        self.fg.clone()
     }
 }
 
@@ -324,7 +338,7 @@ impl<'a> Interpreter<'a> {
         Self {
             def,
             app_version,
-            max_safe_recoveries: 3,
+            max_safe_recoveries: 20,
         }
     }
 
@@ -362,6 +376,7 @@ impl<'a> Interpreter<'a> {
         let challenge = self.def.challenge_screen().map(|s| s.to_string());
         let mut recoveries_left = self.max_safe_recoveries;
         let mut consecutive_timeouts = 0u32;
+        let mut consecutive_unknowns = 0u32;
 
         for (i, step) in self.def.flow.iter().enumerate() {
             // OBSERVE -> IDENTIFY -> GUARD: re-observe within the SAME step until
@@ -389,11 +404,30 @@ impl<'a> Interpreter<'a> {
                     .map(|d| !d.anchors.is_empty() && anchor_match_rate(&d.anchors, &*snap) >= 1.0)
                     .unwrap_or(false);
                 if m.screen_id == step.expect || expect_full_match {
+                    consecutive_unknowns = 0;
                     break m;
                 }
                 if m.screen_id == "UNKNOWN" {
-                    // whitelisted safe recovery first: only Back / CloseDialog
+                    // whitelisted safe recovery first: only Back / CloseDialog.
+                    // 冷启动加载屏 (如 X MainLanding) 会在几秒内渲染出目标屏, 此时
+                    // 立即 BACK 会直接把 App 踢回启动器。因此先纯等待, 连续多次
+                    // 仍未知才按 BACK (真正的错误屏需要 BACK 逃逸)。
                     if recoveries_left > 0 {
+                        consecutive_unknowns += 1;
+                        // 始终先等 700ms 再决定: 冷启动加载屏需要几秒渲染
+                        let settle = FlowStep {
+                            expect: step.expect.clone(),
+                            action: ActionKind::Wait,
+                            target: None,
+                            value: Some("700".into()),
+                            side_effect: false,
+                            verify: false,
+                            capture: None,
+                        };
+                        let _ = io.perform(&settle);
+                        if consecutive_unknowns < 90 {
+                            continue; // re-observe within the SAME step (纯等待, 不按键)
+                        }
                         recoveries_left -= 1;
                         let mut desc = snap.describe();
                         if desc.len() > 600 {

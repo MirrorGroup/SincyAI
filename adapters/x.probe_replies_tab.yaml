@@ -1,0 +1,21 @@
+# 探针: 主页点"回复"tab
+adapter: x.probe_replies_tab
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  profile:
+    anchors:
+      - { id: "action_bar_root" }
+  anything:
+    anchors:
+      - { id: "action_bar_root" }
+      - { id: "Search" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: profile, action: wait, value: "2500" }
+  - { expect: profile, action: tap_at, target: { id: "action_bar_root" }, value: "{\"x\":487,\"y\":1128}" }
+  - { expect: anything, action: wait, value: "4000", verify: true }

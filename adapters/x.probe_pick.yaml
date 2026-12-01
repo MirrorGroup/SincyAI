@@ -1,0 +1,23 @@
+# 探针: photo picker 里点第一张图, 停住看完成按钮
+adapter: x.probe_pick
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  composer:
+    anchors:
+      - { id: "ComposerRoot" }
+  picker:
+    anchors:
+      - { id: "ComposerRoot" }
+  anything:
+    anchors:
+      - { id: "ComposerRoot" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: anything, action: wait, value: "3000" }
+  - { expect: anything, action: tap_at, target: { id: "ComposerRoot" }, value: "{\"x\":179,\"y\":1688}" }
+  - { expect: anything, action: wait, value: "5000", verify: true }

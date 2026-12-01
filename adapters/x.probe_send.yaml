@@ -1,0 +1,17 @@
+# 探针: 点吸底栏"发帖"按钮 (964,2156, 键盘关闭时的稳定位置)
+adapter: x.probe_send
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  tweet_detail:
+    anchors:
+      - { id: "PostDetail" }
+  challenge:
+    anchors:
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: tweet_detail, action: wait, value: "2000" }
+  - { expect: tweet_detail, action: tap_at, target: { id: "PostDetail" }, value: "{\"x\":964,\"y\":2156}", side_effect: true }
+  - { expect: tweet_detail, action: wait, value: "5000", verify: true }
