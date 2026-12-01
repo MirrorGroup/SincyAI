@@ -1,9 +1,8 @@
 # X (Twitter) 设备自动化 App Adapter (v2, 真机核验版)。
-# 不走付费 X API v2，走设备自动化 (PRD 5.3); Sincy 签名发布, 设备只执行签名有效
-# 且 App 版本在范围内的版本。锚点已按真机核验 (X 12.45.1-prod.01, zh locale, 1080x2184)。
+# v12: home 锚点从 scaffold_home_tabbed 改为 action_bar_root (前者在 a11y 中不稳定)。其余链路不变。
 说明: 本文件中 tap_at/swipe_path 坐标均以 1080x2184 为基准分辨率书写, 设备端会按实际屏幕等比缩放。
 adapter: x.publish_post
-version: 11
+version: 13
 app:
   package: com.twitter.android
   version_range: ">=10.0"
@@ -13,7 +12,7 @@ screens:
       - { id: "com.android.permissioncontroller:id/grant_dialog" }
   home:
     anchors:
-      - { id: "scaffold_home_tabbed" }   # X 主内容树不暴露给第三方 a11y, 但脚手架 id 可见
+      - { id: "action_bar_root" }   # v12: 主页脚手架 id 不稳定, action_bar_root 在 X 各页都可见
   composer:
     anchors:
       - { id: "ComposerRoot" }
@@ -22,6 +21,7 @@ screens:
       - { text_any: ["你的帖子已发布", "帖子已发布", "已发布", "Your post was sent", "Post sent"] }
   challenge:
     anchors:
+      - { id: "Bouncer" }   # X 反机器人 interstitial: 一律 WAITING_USER, 绝不自动过
       - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }   # always -> WAITING_USER
   update_dialog:
     anchors:

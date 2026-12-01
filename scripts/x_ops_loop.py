@@ -50,8 +50,8 @@ QUERIES = ["%23%E4%BA%92%E5%85%B3", "%23%E4%BA%92%E7%B2%89", "%23%E4%BA%92fo",
            "%23%E4%BA%A4%E5%8F%8B", "%23%E6%96%B0%E4%BA%BA%E6%B1%82%E5%85%B3%E6%AC%A2",
            "%23%E8%93%9DV%E4%BA%92%E5%85%B3"]
 
-ADAPTERS = {"publish": ("publish_post", 11), "follow": ("follow_profile", 3),
-            "reply": ("mutual_reply", 19), "reply_mention": ("reply_mention", 1),
+ADAPTERS = {"publish": ("publish_post", 13), "follow": ("follow_profile", 4),
+            "reply": ("mutual_reply", 20), "reply_mention": ("reply_mention", 2),
             "read_mentions": ("read_mentions", 6)}
 
 
@@ -298,13 +298,41 @@ def phase_post(st):
         log(f"post: generated fresh package {pid[:8]} text={r.get('text','')[:40]}")
     else:
         pid = cand[0]
-    open_url("https://x.com/home")
-    time.sleep(6)
-    wait_fg_twitter()
+    # 失败过的包 2 小时内不再选 (避免同一包反复打失败)
+    failed = {k: v for k, v in st.get("failed_packages", {}).items()
+              if datetime.fromisoformat(v) > now - timedelta(hours=2)}
+    if pid in failed:
+        log(f"post: package {pid[:8]} recently failed, generating fresh content instead")
+        pid = None
+    if not pid:
+        log("post: generating fresh content")
+        prompt = ("你是X账号@%s (Mandy) 的运营博主，AI 自媒体/AI Agent 赛道，说话像真人、口语化、有情绪，"
+                  "60-120 字，可以带 1 个话题标签。本次话题: %s。"
+                  "禁止出现 测试/test/验证/agent 等字样；不要写得和以下已发内容雷同: %s。只输出正文。"
+                  % (ACCOUNT, random.choice(["AI 工具效率", "自媒体运营心得", "今天遇到的小事", "科技观察", "摸鱼日常",
+                                             "粉丝增长经验", "AI 圈新闻吐槽", "通勤路上看到的", "最近在追的剧/番", "数码好物"]),
+                     "；".join(st.get("recent_post_texts", [])[-5:])))
+        r = api("/ai/generate", {"prompt": prompt, "max_tokens": 260,
+                                 "save_as_package": {"brand_id": BRAND, "platform": "x", "action": "publish_post"}})
+        pid = r.get("package_id")
+        if not pid or bad.search(r.get("text", "")):
+            log("post: generated content rejected, skip this round")
+            return
+        psql(f"UPDATE publishing_packages SET approval_status='approved' WHERE id='{pid}';")
+        log(f"post: generated fresh package {pid[:8]} text={r.get('text','')[:40]}")
     action, ver = ADAPTERS["publish"]
-    tid = dispatch(action, ver, pid, {"adapter": f"x.{action}"}, f"ops-post-{pid}-{uuid.uuid4().hex[:8]}")
-    s = poll(tid)
-    log(f"post package {pid[:8]} task -> {s}")
+    s = "FAILED"
+    for attempt in range(2):  # 清晨 a11y 可能还没就绪, 重试一次
+        open_url("https://x.com/home")
+        time.sleep(6)
+        wait_fg_twitter()
+        time.sleep(2)
+        tid = dispatch(action, ver, pid, {"adapter": f"x.{action}"}, f"ops-post-{pid}-{uuid.uuid4().hex[:8]}")
+        s = poll(tid)
+        log(f"post package {pid[:8]} task (try {attempt+1}) -> {s}")
+        if s in ("COMPLETED", "VERIFICATIONPENDING"):
+            break
+        time.sleep(10)
     if s in ("COMPLETED", "VERIFICATIONPENDING"):
         bump_ledger("publish_post")
         ledger_add("publish_post", None, tid, ref=pid) if False else None
@@ -313,6 +341,9 @@ def phase_post(st):
         txt = q1(f"SELECT left(text_content,120) FROM publishing_packages WHERE id='{pid}';")
         st.setdefault("recent_post_texts", []).append(txt)
         st["recent_post_texts"] = st["recent_post_texts"][-8:]
+        save_campaign_state(st)
+    else:
+        st.setdefault("failed_packages", {})[pid] = now.isoformat()
         save_campaign_state(st)
 
 
@@ -351,7 +382,9 @@ def phase_follow(st):
         log(f"reply on {h} task -> {s}")
         if s not in ("COMPLETED", "VERIFICATIONPENDING"):
             if s == "WAITING_USER":
-                log(f"reply {h} hit challenge -> WAITING_USER, stop this round")
+                log(f"reply {h} hit challenge -> WAITING_USER, pause 20min")
+                st["paused_until"] = (datetime.now() + timedelta(minutes=20)).isoformat()
+                save_campaign_state(st)
                 return
             continue  # 留言失败跳过这个人, 不影响后面的关注节奏
         ledger_add("reply_comment", h, tid)
@@ -375,10 +408,13 @@ def phase_follow(st):
             save_campaign_state(st)
             return
         if s == "WAITING_USER":
-            log(f"follow {h} hit challenge -> WAITING_USER, stop this round")
+            log(f"follow {h} hit challenge -> WAITING_USER, pause 20min")
+            st["paused_until"] = (datetime.now() + timedelta(minutes=20)).isoformat()
+            save_campaign_state(st)
             return
     st["qidx"] = (st.get("qidx", 0) + 1) % len(QUERIES)
     save_campaign_state(st)
+    log(f"follow: no new candidate this round (query #{st['qidx']}), scraped={len(posts)}")
 
 
 def phase_mentions(st):
@@ -444,12 +480,17 @@ def main():
     while True:
         try:
             st = campaign_state()
+            pu = st.get("paused_until")
+            if pu and datetime.fromisoformat(pu) > datetime.now():
+                time.sleep(60)
+                continue
             phase_post(st)
             phase_follow(st)
             phase_mentions(st)
         except Exception as e:
             log(f"loop error: {e}")
         time.sleep(60)
+
 
 
 if __name__ == "__main__":

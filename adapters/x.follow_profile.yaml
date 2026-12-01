@@ -1,7 +1,7 @@
 # X 关注"已打开的作者资料页": 点"关注"按钮。
 # v2: a11y 不暴露 UserProfileScreen id, 改用文字锚点; 关注按钮实测中心 (799,1302)。
 adapter: x.follow_profile
-version: 3
+version: 4
 app:
   package: com.twitter.android
   version_range: ">=10.0"
@@ -15,6 +15,7 @@ screens:
       - { id: "action_bar_root" }
   challenge:
     anchors:
+      - { id: "Bouncer" }   # X 反机器人 interstitial: 一律 WAITING_USER, 绝不自动过
       - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
 flow:
   - { expect: profile, action: wait, value: "3000" }

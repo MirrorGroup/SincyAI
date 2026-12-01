@@ -4,7 +4,7 @@
 # 与 v18 同一条验证过的链路; v19 只是把入口从 search_results 放宽到任意 X 页
 #   (ctx.post_point 为帖子点击点, 由编排器从列表页 scrape 得到)。
 adapter: x.mutual_reply
-version: 19
+version: 20
 app:
   package: com.twitter.android
   version_range: ">=10.0"
@@ -23,6 +23,7 @@ screens:
       - { id: "ComposerRoot" }
   challenge:
     anchors:
+      - { id: "Bouncer" }   # X 反机器人 interstitial: 一律 WAITING_USER, 绝不自动过
       - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
 flow:
   - { expect: any_x, action: wait, value: "2500" }
