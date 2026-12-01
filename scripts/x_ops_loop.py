@@ -237,18 +237,13 @@ def dump_posts():
         if not p["cands"] or not p["handle"]:
             continue
         p["cands"].sort(reverse=True)
-        # 点击点优先用整条帖子 cell 的上 1/3 中心 (避开底部按钮行、头像和正文里的链接),
-        # 比正文文字节点更稳定, 点哪儿都进详情
-        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", p["cell"]) if p.get("cell") else None
-        if m:
-            l, tp, r, bo = map(int, m.groups())
-            pt = {"x": (l + r) // 2, "y": tp + int((bo - tp) * 0.30)}
-        else:
-            m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", p["cands"][0][2])
-            if not m:
-                continue
-            l, tp, r, bo = map(int, m.groups())
-            pt = {"x": l + 80, "y": (tp + bo) // 2}
+        # 点击点用正文文字节点 (最长文本) 内部 — 真机验证过点正文进详情;
+        # cell 中心 30% 高度会落在作者行上 (点进主页而非详情), 只作兜底
+        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", p["cands"][0][2])
+        if not m:
+            continue
+        l, tp, r, bo = map(int, m.groups())
+        pt = {"x": min(l + 80, r - 20), "y": (tp + bo) // 2}
         out.append({"handle": p["handle"], "text": p["cands"][0][1][:300], "point": pt})
     return out
 
