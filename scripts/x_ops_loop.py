@@ -224,10 +224,12 @@ def dump_posts():
         if rid.endswith("timeline_post"):
             if cur:
                 posts.append(cur)
-            cur = {"handle": "", "cands": [], "cell": b.group(1) if b else ""}
+            cur = {"handle": "", "cands": [], "reply_btn": ""}
         elif cur is not None and v:
             if v.startswith("@"):
                 cur["handle"] = v
+            elif v == "回复" and b:
+                cur["reply_btn"] = b.group(1)  # action 行回复按钮: 点它直接开编辑器
             elif len(v) > 20 and "Grok" not in v and v not in skip:
                 cur["cands"].append((len(v), v, b.group(1) if b else ""))
     if cur:
@@ -237,14 +239,18 @@ def dump_posts():
         if not p["cands"] or not p["handle"]:
             continue
         p["cands"].sort(reverse=True)
-        # 点击点用正文文字节点 (最长文本) 内部 — 真机验证过点正文进详情;
-        # cell 中心 30% 高度会落在作者行上 (点进主页而非详情), 只作兜底
-        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", p["cands"][0][2])
-        if not m:
-            continue
-        l, tp, r, bo = map(int, m.groups())
-        pt = {"x": min(l + 80, r - 20), "y": (tp + bo) // 2}
-        if not (250 < pt["y"] < 1850):  # 太靠边的帖子点进动作行/手势区, 跳过
+        # 优先用 action 行「回复」按钮中心 — 点它直接弹出回复编辑器, 不依赖正文坐标
+        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", p["reply_btn"]) if p.get("reply_btn") else None
+        if m:
+            l, tp, r, bo = map(int, m.groups())
+            pt = {"x": (l + r) // 2, "y": (tp + bo) // 2}
+        else:
+            m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", p["cands"][0][2])
+            if not m:
+                continue
+            l, tp, r, bo = map(int, m.groups())
+            pt = {"x": min(l + 80, r - 20), "y": (tp + bo) // 2}
+        if not (200 < pt["y"] < 2100):  # 手势区以下不点
             continue
         out.append({"handle": p["handle"], "text": p["cands"][0][1][:300], "point": pt})
     return out
@@ -396,7 +402,7 @@ def phase_follow(st):
         log(f"follow: new burst of {burst_left}")
     q = QUERIES[st.get("qidx", 0) % len(QUERIES)]
     browse_home_first()  # 先刷会儿首页, 再进搜索, 更像真人
-    open_url("https://x.com/search?q=" + q + "&f=live")
+    open_url("https://x.com/search?q=" + q)  # 不用 f=live: live 流会在顶部插新帖导致坐标漂移
     time.sleep(8)
     wait_fg_twitter()
     # 滚一屏让帖子落在屏幕中部可点击区 (顶/底边缘的帖子点击易落到动作行)

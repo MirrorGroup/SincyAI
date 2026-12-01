@@ -1,0 +1,17 @@
+adapter: x.probe_detail
+version: 1
+app:
+  package: com.twitter.android
+  version_range: ">=10.0"
+screens:
+  any_x:
+    anchors:
+      - { id: "action_bar_root" }
+  challenge:
+    anchors:
+      - { id: "Bouncer" }
+      - { text_any: ["Verify you are human", "unusual activity", "安全验证", "人机验证"] }
+flow:
+  - { expect: any_x, action: wait, value: "2000" }
+  - { expect: any_x, action: tap_at, target: { id: "action_bar_root" }, value: "ctx.post_point" }
+  - { expect: any_x, action: wait, value: "6000" }

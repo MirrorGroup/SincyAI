@@ -1,10 +1,9 @@
-# X 回复 v21 (留言/提及回复通用版, 已真机验证发送链路): 任意列表页点帖后进入详情,
-#   吸底内联栏聚焦 -> set_text -> back 收键盘 -> (976,2151) 开完整编辑器 ->
-#   ComposerRoot 右上"回复" (964,176) 发送。
-# 与 v18 同一条验证过的链路; v19 只是把入口从 search_results 放宽到任意 X 页
-#   (ctx.post_point 为帖子点击点, 由编排器从列表页 scrape 得到)。
+# X 回复 v22 (2026-12-01 真机实测新链路): 点帖子正文 -> 直接弹出回复编辑器 (ComposerRoot,
+#   输入框无 id, placeholder 为 "发布你的回复", set_text 用 placeholder 锚定由设备写入聚焦输入框)
+#   -> 右上 "回复" (964,176) 发送。
+# 旧 v20 链路 (详情页吸底栏 500,2110 -> back -> 976,2151 开完整编辑器) 已不适用当前 X 12.45.1 UI。
 adapter: x.mutual_reply
-version: 21
+version: 22
 app:
   package: com.twitter.android
   version_range: ">=10.0"
@@ -15,9 +14,6 @@ screens:
   any_x:
     anchors:
       - { id: "action_bar_root" }
-  tweet_detail:
-    anchors:
-      - { id: "PostDetail" }
   composer:
     anchors:
       - { id: "ComposerRoot" }
@@ -28,16 +24,10 @@ screens:
 flow:
   - { expect: any_x, action: wait, value: "2500" }
   - { expect: any_x, action: tap_at, target: { id: "action_bar_root" }, value: "ctx.post_point" }
-  - { expect: tweet_detail, action: wait, value: "6000" }
-  - { expect: tweet_detail, action: tap_at, target: { id: "PostDetail" }, value: "{\"x\":500,\"y\":2110}" }
-  - { expect: tweet_detail, action: wait, value: "1800" }
-  - { expect: tweet_detail, action: set_text, target: { id: "post-detail-reply-text-field" }, value: "package.text" }
-  - { expect: tweet_detail, action: wait, value: "800" }
-  - { expect: tweet_detail, action: back }
-  - { expect: tweet_detail, action: wait, value: "1500" }
-  - { expect: tweet_detail, action: tap_at, target: { id: "PostDetail" }, value: "{\"x\":976,\"y\":2151}" }
-  - { expect: composer, action: wait, value: "3000" }
+  - { expect: composer, action: wait, value: "5000" }
+  - { expect: composer, action: set_text, target: { text: "发布你的回复" }, value: "package.text" }
+  - { expect: composer, action: wait, value: "800" }
   - { expect: composer, action: tap_at, target: { id: "ComposerRoot" }, value: "{\"x\":964,\"y\":176}", side_effect: true }
-  - { expect: tweet_detail, action: wait, value: "6000", verify: true }
+  - { expect: any_x, action: wait, value: "6000", verify: true }
 known_interrupts:
   - { screen: perm_dialog, action: tap, target: { text_any: ["不允许", "Deny", "以后再说", "Not now"] } }
