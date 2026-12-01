@@ -43,6 +43,10 @@ ACTIVE_END = int(os.environ.get("ACTIVE_END", "23"))
 FOLLOW_GOAL = int(os.environ.get("FOLLOW_GOAL", "300"))
 FOLLOW_DAILY_CAP = int(os.environ.get("FOLLOW_DAILY_CAP", "75"))
 FOLLOW_GAP = (int(os.environ.get("FOLLOW_GAP_MIN", "360")), int(os.environ.get("FOLLOW_GAP_MAX", "840")))
+# 人类突发式节奏: 一波连续关注 BURST_MIN..BURST_MAX 个, 波内间隔 30-120s, 波间休息 8-25 分钟(刷帖子)
+BURST_MIN = int(os.environ.get("BURST_MIN", "2"))
+BURST_MAX = int(os.environ.get("BURST_MAX", "5"))
+BURST_REST = (int(os.environ.get("BURST_REST_MIN", "8")), int(os.environ.get("BURST_REST_MAX", "25")))
 MENTION_GAP = (int(os.environ.get("MENTION_GAP_MIN", "5400")), int(os.environ.get("MENTION_GAP_MAX", "9000")))
 REPLY_COOLDOWN_H = int(os.environ.get("REPLY_COOLDOWN_H", "12"))
 
@@ -285,7 +289,7 @@ def phase_post(st):
         if (now - datetime.fromisoformat(last)).total_seconds() < gap:
             return
     # 选一个未用过的 approved 工厂内容包; 测试/验证类内容一律跳过 (防封号)
-    bad = re.compile(r"(测试|test|E2E|验证|验签|agent|sincy|发帖链路|publish test)", re.I)
+    bad = re.compile(r"(测试|test|E2E|验证|验签|agent|sincy|发帖链路|publish test|我是AI|作为AI|AI机器人|我是机器人|AI助手|作为一个AI)", re.I)
     used = set(st.get("used_packages", []))
     with open("D:/tmp/xops_q.sql", "w", encoding="utf-8") as f:
         f.write("SET client_encoding TO 'UTF8';\nSELECT id::text, text_content FROM publishing_packages\n"
@@ -308,7 +312,7 @@ def phase_post(st):
         recent = st.get("recent_post_texts", [])
         prompt = ("你是X账号@%s (Mandy) 的运营博主，AI 自媒体/AI Agent 赛道，说话像真人、口语化、有情绪，"
                   "60-120 字，可以带 1 个话题标签。本次话题: %s。"
-                  "禁止出现 测试/test/验证/agent 等字样；不要写得和以下已发内容雷同: %s。只输出正文。"
+                  "禁止出现 测试/test/验证/agent 等字样；绝对不要说自己是AI/机器人/助手，不要提及任何自动化/系统身份；不要写得和以下已发内容雷同: %s。只输出正文。"
                   % (ACCOUNT, random.choice(topics), "；".join(recent[-5:])))
         r = api("/ai/generate", {"prompt": prompt, "max_tokens": 260,
                                  "save_as_package": {"brand_id": BRAND, "platform": "x", "action": "publish_post"}})
@@ -330,7 +334,7 @@ def phase_post(st):
         log("post: generating fresh content")
         prompt = ("你是X账号@%s (Mandy) 的运营博主，AI 自媒体/AI Agent 赛道，说话像真人、口语化、有情绪，"
                   "60-120 字，可以带 1 个话题标签。本次话题: %s。"
-                  "禁止出现 测试/test/验证/agent 等字样；不要写得和以下已发内容雷同: %s。只输出正文。"
+                  "禁止出现 测试/test/验证/agent 等字样；绝对不要说自己是AI/机器人/助手，不要提及任何自动化/系统身份；不要写得和以下已发内容雷同: %s。只输出正文。"
                   % (ACCOUNT, random.choice(["AI 工具效率", "自媒体运营心得", "今天遇到的小事", "科技观察", "摸鱼日常",
                                              "粉丝增长经验", "AI 圈新闻吐槽", "通勤路上看到的", "最近在追的剧/番", "数码好物"]),
                      "；".join(st.get("recent_post_texts", [])[-5:])))
@@ -370,14 +374,22 @@ def phase_post(st):
 
 
 def phase_follow(st):
-    """互关: 累计 FOLLOW_GOAL, 每日上限 FOLLOW_DAILY_CAP, 间隔 FOLLOW_GAP 随机。"""
+    """互关(人类突发式): 累计 FOLLOW_GOAL, 每日上限 FOLLOW_DAILY_CAP。
+    一波连续关注 BURST_MIN..BURST_MAX 个 (波内间隔 30-120s), 波间休息 8-25 分钟再下一波,
+    不机械定时。休息间隙由 browse_home_first 模拟刷帖子。"""
     total = int(q1(f"SELECT count(*) FROM action_ledger WHERE platform='x' AND account_id='{BRAND}' AND action='follow';") or 0)
     today = today_count("follow")
     if total >= FOLLOW_GOAL or today >= FOLLOW_DAILY_CAP:
         return
-    last = st.get("last_follow_at")
-    if last and (datetime.now() - datetime.fromisoformat(last)).total_seconds() < random.uniform(*FOLLOW_GAP):
-        return
+    now = datetime.now()
+    bpu = st.get("burst_pause_until")
+    if bpu and datetime.fromisoformat(bpu) > now:
+        return  # 波间休息中: 像真人一样刷帖子去了
+    burst_left = int(st.get("burst_left", 0))
+    if burst_left <= 0:
+        burst_left = random.randint(BURST_MIN, BURST_MAX)
+        st["burst_left"] = burst_left
+        log(f"follow: new burst of {burst_left}")
     q = QUERIES[st.get("qidx", 0) % len(QUERIES)]
     browse_home_first()  # 先刷会儿首页, 再进搜索, 更像真人
     open_url("https://x.com/search?q=" + q + "&f=live")
@@ -385,14 +397,17 @@ def phase_follow(st):
     wait_fg_twitter()
     posts = dump_posts()
     random.shuffle(posts)
+    did = 0
     for p in posts:
+        if did >= burst_left or today_count("follow") >= FOLLOW_DAILY_CAP:
+            break
         h = p["handle"]
         if h == "@" + ACCOUNT or ledger_has("follow", h):
             continue
         human_dwell(p["text"], f"mutual:{h}")  # 回复前先"读一会儿"这条帖子
         # 第一步: 在其互关帖下留言 (内容结合帖子正文生成), 走已验证的 v19 回复链路
         prompt = ("你是X账号@%s, 口语化像真人。对方发了互关/交友帖: 「%s」。"
-                  "写一条20-60字中文回复, 走心、与帖子内容相关、自然带互关。只输出正文。"
+                  "写一条20-60字中文回复, 走心、与帖子内容相关、自然带互关。不要提自己是AI/机器人。只输出正文。"
                   % (ACCOUNT, p["text"][:200]))
         r = api("/ai/generate", {"prompt": prompt, "max_tokens": 220,
                                  "save_as_package": {"brand_id": BRAND, "platform": "x", "action": "reply_comment"}})
@@ -412,12 +427,12 @@ def phase_follow(st):
                 return
             continue  # 留言失败跳过这个人, 不影响后面的关注节奏
         ledger_add("reply_comment", h, tid)
-        time.sleep(random.uniform(8, 20))
+        time.sleep(random.uniform(15, 45))  # 波内小间隔, 不机械
         # 第二步: 进其主页, 先"看一会儿"主页再关注 (关注按钮在锚点上, 停留不影响坐标)
         open_url("https://x.com/" + h.lstrip("@"))
         time.sleep(6)
         wait_fg_twitter()
-        human_dwell("profile:" + h, f"profile:{h}")
+        human_dwell("profile " + h, f"profile:{h}")
         time.sleep(2)
         action, ver = ADAPTERS["follow"]
         tid = dispatch(action, ver, None, {"adapter": "x.follow_profile", "target_handle": h},
@@ -429,17 +444,26 @@ def phase_follow(st):
             bump_ledger("reply_comment")
             ledger_add("follow", h, tid)
             st["last_follow_at"] = datetime.now().isoformat()
-            st["qidx"] = (st.get("qidx", 0) + 1) % len(QUERIES)
+            did += 1
             save_campaign_state(st)
-            return
+            if did < burst_left and today_count("follow") < FOLLOW_DAILY_CAP:
+                time.sleep(random.uniform(30, 120))  # 波内继续下一个
+                continue
+            break
         if s == "WAITING_USER":
             log(f"follow {h} hit challenge -> WAITING_USER, pause 20min")
             st["paused_until"] = (datetime.now() + timedelta(minutes=20)).isoformat()
             save_campaign_state(st)
             return
     st["qidx"] = (st.get("qidx", 0) + 1) % len(QUERIES)
+    st["burst_left"] = burst_left - did
+    if st["burst_left"] <= 0:
+        rest = random.uniform(*BURST_REST)
+        st["burst_left"] = 0
+        st["burst_pause_until"] = (datetime.now() + timedelta(minutes=rest)).isoformat()
+        log(f"follow: burst done ({did} followed), rest {rest:.0f}min")
     save_campaign_state(st)
-    log(f"follow: no new candidate this round (query #{st['qidx']}), scraped={len(posts)}")
+    log(f"follow: round done did={did} scraped={len(posts)} query #{st['qidx']}")
 
 
 def phase_mentions(st):
@@ -476,7 +500,7 @@ ON CONFLICT DO NOTHING;""")
         except RuntimeError:
             pass
         prompt = ("你是X账号@%s, 口语化像真人。搜索结果里这条提到你/与你相关: 「%s」。"
-                  "写一条20-60字中文回复, 走心、针对对方说的内容, 不要硬广。只输出正文。" % (ACCOUNT, text[:200]))
+                  "写一条20-60字中文回复, 走心、针对对方说的内容, 不要硬广。不要提自己是AI/机器人。只输出正文。" % (ACCOUNT, text[:200]))
         r = api("/ai/generate", {"prompt": prompt, "max_tokens": 220,
                                  "save_as_package": {"brand_id": BRAND, "platform": "x", "action": "reply_comment"}})
         pid = r.get("package_id")
