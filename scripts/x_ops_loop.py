@@ -405,6 +405,10 @@ def phase_follow(st):
         if h == "@" + ACCOUNT or ledger_has("follow", h):
             continue
         human_dwell(p["text"], f"mutual:{h}")  # 回复前先"读一会儿"这条帖子
+        # 停留期间 f=live 时间线可能插新帖导致坐标漂移: 重新抓一次, 按 handle 拿新坐标
+        fresh = {x["handle"]: x for x in dump_posts()}
+        if h in fresh:
+            p = fresh[h]
         # 第一步: 在其互关帖下留言 (内容结合帖子正文生成), 走已验证的 v19 回复链路
         prompt = ("你是X账号@%s, 口语化像真人。对方发了互关/交友帖: 「%s」。"
                   "写一条20-60字中文回复, 走心、与帖子内容相关、自然带互关。不要提自己是AI/机器人。只输出正文。"
@@ -493,6 +497,9 @@ def phase_mentions(st):
         if handle == "@" + ACCOUNT or recent_reply_to(handle, REPLY_COOLDOWN_H):
             continue
         human_dwell(text, f"mention:{handle}")  # 回复前先"读"对方说的内容
+        fresh = {x["handle"]: x for x in dump_posts()}  # 停留后坐标可能漂移, 按 handle 拿新坐标
+        if handle in fresh:
+            point = fresh[handle]["point"]
         try:
             psql(f"""INSERT INTO social_mentions (agency_id, employee_id, platform, account_id, author_handle, text, kind, observed_at)
 VALUES ('{AGENCY}','{EMP}','x','{BRAND}','{handle}','{text[:180].replace(chr(39), chr(39)*2)}','mention',now())
