@@ -418,11 +418,16 @@ def phase_follow(st):
         h = p["handle"]
         if h == "@" + ACCOUNT or ledger_has("follow", h):
             continue
+        # 每个候选人都先回到搜索页 (上一轮回复完停在详情页), 再抓新坐标防漂移
+        open_url("https://x.com/search?q=" + q)
+        time.sleep(6)
+        wait_fg_twitter(timeout=20)
         human_dwell(p["text"], f"mutual:{h}")  # 回复前先"读一会儿"这条帖子
-        # 停留期间 f=live 时间线可能插新帖导致坐标漂移: 重新抓一次, 按 handle 拿新坐标
         fresh = {x["handle"]: x for x in dump_posts()}
         if h in fresh:
             p = fresh[h]
+        else:
+            continue  # 目标帖已不在当前页, 跳过换下一个
         # 第一步: 在其互关帖下留言 (内容结合帖子正文生成), 走已验证的 v19 回复链路
         prompt = ("你是X账号@%s, 口语化像真人。对方发了互关/交友帖: 「%s」。"
                   "写一条20-60字中文回复, 走心、与帖子内容相关、自然带互关。不要提自己是AI/机器人。只输出正文。"
