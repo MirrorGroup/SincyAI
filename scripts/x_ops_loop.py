@@ -258,6 +258,22 @@ def dump_posts():
 
 # ---------------- 三条工作流 ----------------
 
+def split_thread(text, limit=270):
+    """把超长内容按句子拆成串贴各段 (每段 <= limit 字)。X 中文限额约 280 字符, 留余量。"""
+    if len(text) <= limit:
+        return [text]
+    parts, cur = [], ""
+    for seg in re.split(r"(?<=[。！？…\n])", text):
+        if len(cur) + len(seg) > limit and cur:
+            parts.append(cur.strip())
+            cur = seg
+        else:
+            cur += seg
+    if cur.strip():
+        parts.append(cur.strip())
+    return parts
+
+
 def human_dwell(text, where):
     """模拟人类阅读停留: 停留时长与内容长度成正比 (中文休闲阅读约 3-4 字/秒), 加随机抖动。
     纯 sleep 不滚动——滚动会让已抓取的 post_point 坐标失效。时长分布本身就是反检测信号。"""
@@ -321,7 +337,7 @@ def phase_post(st):
                   "粉丝增长经验", "AI 圈新闻吐槽", "通勤路上看到的", "最近在追的剧/番", "数码好物"]
         recent = st.get("recent_post_texts", [])
         prompt = ("你是X账号@%s (Mandy) 的运营博主，AI 自媒体/AI Agent 赛道，说话像真人、口语化、有情绪，"
-                  "60-120 字，可以带 1 个话题标签。本次话题: %s。"
+                  "150-400 字，可以讲完整的小故事、观点或经验，口语化有情绪，可以带 1 个话题标签。本次话题: %s。"
                   "禁止出现 测试/test/验证/agent 等字样；绝对不要说自己是AI/机器人/助手，不要提及任何自动化/系统身份；不要写得和以下已发内容雷同: %s。只输出正文。"
                   % (ACCOUNT, random.choice(topics), "；".join(recent[-5:])))
         r = api("/ai/generate", {"prompt": prompt, "max_tokens": 260,
@@ -343,7 +359,7 @@ def phase_post(st):
     if not pid:
         log("post: generating fresh content")
         prompt = ("你是X账号@%s (Mandy) 的运营博主，AI 自媒体/AI Agent 赛道，说话像真人、口语化、有情绪，"
-                  "60-120 字，可以带 1 个话题标签。本次话题: %s。"
+                  "150-400 字，可以讲完整的小故事、观点或经验，口语化有情绪，可以带 1 个话题标签。本次话题: %s。"
                   "禁止出现 测试/test/验证/agent 等字样；绝对不要说自己是AI/机器人/助手，不要提及任何自动化/系统身份；不要写得和以下已发内容雷同: %s。只输出正文。"
                   % (ACCOUNT, random.choice(["AI 工具效率", "自媒体运营心得", "今天遇到的小事", "科技观察", "摸鱼日常",
                                              "粉丝增长经验", "AI 圈新闻吐槽", "通勤路上看到的", "最近在追的剧/番", "数码好物"]),
@@ -378,6 +394,37 @@ def phase_post(st):
         st.setdefault("recent_post_texts", []).append(txt)
         st["recent_post_texts"] = st["recent_post_texts"][-8:]
         save_campaign_state(st)
+        # 超过 X 限额(约280字符)的内容: 拆段, 在自己刚发的帖子下逐段自回复 = 串贴
+        full = q1(f"SELECT text_content FROM publishing_packages WHERE id='{pid}';")
+        parts = split_thread(full)[1:] if len(full) > 270 else []
+        for i, part in enumerate(parts, start=2):
+            time.sleep(random.uniform(15, 30))  # 等首帖传播, 也像真人在打字
+            open_url("https://x.com/" + ACCOUNT)
+            time.sleep(6)
+            wait_fg_twitter(timeout=20)
+            mine = [x for x in dump_posts() if x["handle"] == "@" + ACCOUNT]
+            if not mine:
+                log(f"thread: cannot locate own post on profile, abort rest parts ({len(parts)-i+1} left)")
+                break
+            pp = mine[0]["point"]  # 自己最新帖的回复按钮
+            psql("INSERT INTO publishing_packages (id, agency_id, brand_id, platform, account_id, action, text_content, approval_status) "
+                 f"VALUES (gen_random_uuid(), '{AGENCY}', '{BRAND}', 'x', '{BRAND}', 'publish_post', "
+                 "'{0}', 'approved');".format(part.replace("'", "''")))
+            cpid = q1(f"SELECT id::text FROM publishing_packages WHERE text_content='{part.replace(chr(39), chr(39)*2)}' AND action='publish_post' ORDER BY created_at DESC LIMIT 1;")
+            action2, ver2 = ADAPTERS["reply"]
+            tid2 = dispatch(action2, ver2, cpid, {"adapter": "x.mutual_reply",
+                                                  "post_point": json.dumps(pp), "target_handle": "@" + ACCOUNT},
+                            f"ops-thread-{i}-{uuid.uuid4().hex[:8]}")
+            s2 = poll(tid2)
+            log(f"thread part {i}/{len(parts)+1} -> {s2} text={part[:30]}")
+            if s2 == "WAITING_USER":
+                st["paused_until"] = (datetime.now() + timedelta(minutes=20)).isoformat()
+                save_campaign_state(st)
+                break
+            if s2 in ("COMPLETED", "VERIFICATIONPENDING"):
+                bump_ledger("publish_post")
+            else:
+                break
     else:
         st.setdefault("failed_packages", {})[pid] = now.isoformat()
         save_campaign_state(st)
