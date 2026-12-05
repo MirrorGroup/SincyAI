@@ -49,6 +49,8 @@ pub fn routes() -> Router<AppState> {
         .route("/agent/tasks/{id}", get(get_agent_task))
         .route("/agencies", post(create_agency))
         .route("/agencies/me", get(get_my_agency))
+        .route("/agencies/me/members", get(list_members).post(create_member))
+        .route("/agencies/me/members/{id}", patch(update_member))
         .route("/capabilities", get(list_capabilities))
         .route("/tasks", get(list_tasks))
         .route("/tasks/publish", post(publish_task))
@@ -1129,6 +1131,189 @@ async fn get_my_agency(
         "plan": row.get::<String, _>("plan"),
         "role": auth.roles.first().cloned().unwrap_or_default(),
         "member_id": auth.member_id,
+    })))
+}
+
+// ---------- 租户成员管理 (Tenant Workspace 团队页的后端) ----------
+
+#[derive(Debug, Deserialize)]
+struct CreateMemberBody {
+    email: String,
+    password: String,
+    role: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateMemberBody {
+    role: Option<String>,
+    active: Option<bool>,
+    password: Option<String>,
+}
+
+fn require_owner(auth: &crate::auth::AuthCtx) -> Result<(), Response> {
+    if auth.roles.iter().any(|r| r == "owner") {
+        Ok(())
+    } else {
+        Err(app_error_response(AppError::non_retryable(
+            "forbidden",
+            "owner role required",
+        )))
+    }
+}
+
+async fn list_members(
+    State(state): State<AppState>,
+    axum::extract::Extension(auth): axum::extract::Extension<crate::auth::AuthCtx>,
+) -> Result<Json<Value>, Response> {
+    let pool = state.pool().map_err(app_error_response)?;
+    let rows = sqlx::query(
+        "SELECT id, email, role, active, created_at FROM agency_members WHERE agency_id = $1 ORDER BY created_at",
+    )
+    .bind(auth.agency_id.as_uuid())
+    .fetch_all(pool)
+    .await
+    .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<Uuid, _>("id"),
+                "email": r.get::<String, _>("email"),
+                "role": r.get::<String, _>("role"),
+                "active": r.get::<bool, _>("active"),
+                "created_at": r.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn create_member(
+    State(state): State<AppState>,
+    axum::extract::Extension(auth): axum::extract::Extension<crate::auth::AuthCtx>,
+    Json(body): Json<CreateMemberBody>,
+) -> Result<Json<Value>, Response> {
+    require_owner(&auth)?;
+    let role = body.role.unwrap_or_else(|| "member".to_string());
+    if !["owner", "manager", "member"].contains(&role.as_str()) {
+        return Err(app_error_response(AppError::non_retryable(
+            "bad_role",
+            "role must be owner/manager/member",
+        )));
+    }
+    let email = body.email.trim().to_lowercase();
+    if email.is_empty() || body.password.len() < 8 {
+        return Err(app_error_response(AppError::non_retryable(
+            "bad_request",
+            "email required and password >= 8 chars",
+        )));
+    }
+    let pool = state.pool().map_err(app_error_response)?;
+    let exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM agency_members WHERE email = $1)",
+    )
+    .bind(&email)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
+    if exists {
+        return Err(app_error_response(AppError::non_retryable(
+            "email_taken",
+            "email already registered",
+        )));
+    }
+    let hash = password::hash_password(&body.password).map_err(|e| {
+        app_error_response(AppError::non_retryable("auth_failed", e.to_string()))
+    })?;
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO agency_members (id, agency_id, email, role, password_hash, active) VALUES ($1, $2, $3, $4, $5, true)",
+    )
+    .bind(id)
+    .bind(auth.agency_id.as_uuid())
+    .bind(&email)
+    .bind(&role)
+    .bind(&hash)
+    .execute(pool)
+    .await
+    .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
+    Ok(Json(json!({ "id": id, "email": email, "role": role, "active": true })))
+}
+
+async fn update_member(
+    State(state): State<AppState>,
+    axum::extract::Extension(auth): axum::extract::Extension<crate::auth::AuthCtx>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<UpdateMemberBody>,
+) -> Result<Json<Value>, Response> {
+    require_owner(&auth)?;
+    let pool = state.pool().map_err(app_error_response)?;
+    // 不能停用/降级自己 (避免租户失去最后一个 owner)
+    if id == auth.member_id {
+        return Err(app_error_response(AppError::non_retryable(
+            "bad_request",
+            "cannot modify your own account here",
+        )));
+    }
+    let role = body.role.unwrap_or_default();
+    if !role.is_empty() && !["owner", "manager", "member"].contains(&role.as_str()) {
+        return Err(app_error_response(AppError::non_retryable(
+            "bad_role",
+            "role must be owner/manager/member",
+        )));
+    }
+    if !role.is_empty() {
+        sqlx::query("UPDATE agency_members SET role = $1 WHERE id = $2 AND agency_id = $3")
+            .bind(&role)
+            .bind(id)
+            .bind(auth.agency_id.as_uuid())
+            .execute(pool)
+            .await
+            .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
+    }
+    if let Some(active) = body.active {
+        sqlx::query("UPDATE agency_members SET active = $1 WHERE id = $2 AND agency_id = $3")
+            .bind(active)
+            .bind(id)
+            .bind(auth.agency_id.as_uuid())
+            .execute(pool)
+            .await
+            .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
+    }
+    if let Some(pw) = body.password {
+        if pw.len() < 8 {
+            return Err(app_error_response(AppError::non_retryable(
+                "bad_request",
+                "password >= 8 chars",
+            )));
+        }
+        let hash = password::hash_password(&pw).map_err(|e| {
+            app_error_response(AppError::non_retryable("auth_failed", e.to_string()))
+        })?;
+        sqlx::query("UPDATE agency_members SET password_hash = $1 WHERE id = $2 AND agency_id = $3")
+            .bind(&hash)
+            .bind(id)
+            .bind(auth.agency_id.as_uuid())
+            .execute(pool)
+            .await
+            .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
+    }
+    let row = sqlx::query(
+        "SELECT id, email, role, active FROM agency_members WHERE id = $1 AND agency_id = $2",
+    )
+    .bind(id)
+    .bind(auth.agency_id.as_uuid())
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?
+    .ok_or_else(|| {
+        app_error_response(AppError::non_retryable("not_found", "member not found"))
+    })?;
+    Ok(Json(json!({
+        "id": row.get::<Uuid, _>("id"),
+        "email": row.get::<String, _>("email"),
+        "role": row.get::<String, _>("role"),
+        "active": row.get::<bool, _>("active"),
     })))
 }
 

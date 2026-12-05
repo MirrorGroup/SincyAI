@@ -126,7 +126,7 @@ pub async fn login(
 ) -> Result<Json<Value>, Response> {
     let pool = state.pool().map_err(app_error_response)?;
     let row = sqlx::query(
-        "SELECT id, agency_id, role, password_hash FROM agency_members WHERE email = $1",
+        "SELECT id, agency_id, role, password_hash FROM agency_members WHERE email = $1 AND (active IS NOT FALSE)",
     )
     .bind(&body.email)
     .fetch_optional(pool)

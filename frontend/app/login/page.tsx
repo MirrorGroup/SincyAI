@@ -26,7 +26,7 @@ export default function LoginPage() {
         const r = await api.registerAgency(name, email, password);
         if (r.token) setToken(r.token);
       }
-      router.push("/");
+      router.push("/workspace");  // 默认进用户工作台; 平台管理后台从侧栏入口进入
     } catch (e) {
       setError(String(e));
     } finally {

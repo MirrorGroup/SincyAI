@@ -158,6 +158,14 @@ export interface ClientItem {
   created_at: string;
 }
 
+export interface MemberItem {
+  id: string;
+  email: string;
+  role: string;
+  active: boolean;
+  created_at?: string;
+}
+
 export interface EmployeeItem {
   id: string;
   name: string;
@@ -739,7 +747,8 @@ export const api = {
     focus?: unknown;
   }) => req<{ id: string; status: string }>("/employees", { method: "POST", body: JSON.stringify(body) }),
   patchEmployee: (id: string, body: { name?: string; role?: string; channel?: string; auto_publish?: boolean; language?: string; focus?: unknown; identity?: unknown; mission?: unknown }) =>
-    req<{ id: string; patched: boolean }>(`/employees/${id}`, {
+    req<{ id: string; patched: boolean }>(`/employees/${id}`, {
+
       method: "PATCH",
       body: JSON.stringify(body),
     }),
@@ -885,6 +894,12 @@ export const api = {
     }),
   // --- KPI 配额 ---
   listPlaybooks: () => req<{ playbooks: Playbook[] }>("/playbooks"),
+  // 租户成员管理 (工作台·团队页)
+  listMembers: () => req<{ items: MemberItem[] }>("/agencies/me/members"),
+  createMember: (body: { email: string; password: string; role?: string }) =>
+    req<MemberItem>("/agencies/me/members", { method: "POST", body: JSON.stringify(body) }),
+  updateMember: (id: string, body: { role?: string; active?: boolean; password?: string }) =>
+    req<MemberItem>(`/agencies/me/members/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
   updatePlaybook: (id: string, body: { enabled?: boolean; caps?: Record<string, unknown>; description?: string }) =>
     req<{ updated?: string; error?: string }>(`/playbooks/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }),
   runPlaybook: (id: string, employeeId: string) =>
