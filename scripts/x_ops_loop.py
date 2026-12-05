@@ -49,6 +49,10 @@ BURST_MAX = int(os.environ.get("BURST_MAX", "5"))
 BURST_REST = (int(os.environ.get("BURST_REST_MIN", "8")), int(os.environ.get("BURST_REST_MAX", "25")))
 MENTION_GAP = (int(os.environ.get("MENTION_GAP_MIN", "5400")), int(os.environ.get("MENTION_GAP_MAX", "9000")))
 REPLY_COOLDOWN_H = int(os.environ.get("REPLY_COOLDOWN_H", "12"))
+# 时间线互动: 回复首页时间线里的帖子 (正常回复, 不带话题标签)
+TL_REPLY_CAP = int(os.environ.get("TL_REPLY_CAP", "15"))          # 每日上限
+TL_ROUND = (int(os.environ.get("TL_ROUND_MIN", "40")), int(os.environ.get("TL_ROUND_MAX", "120")))  # 每轮间隔分钟
+TL_PER_ROUND = (int(os.environ.get("TL_PER_ROUND_MIN", "1")), int(os.environ.get("TL_PER_ROUND_MAX", "3")))
 
 QUERIES = ["%23%E4%BA%92%E5%85%B3", "%23%E4%BA%92%E7%B2%89", "%23%E4%BA%92fo",
            "%23%E4%BA%A4%E5%8F%8B", "%23%E6%96%B0%E4%BA%BA%E6%B1%82%E5%85%B3%E6%AC%A2",
@@ -333,11 +337,13 @@ def phase_post(st):
     if not cand:
         # 内容池见底: 用品牌口吻现生成一篇真实内容 (随机主题 + 排除已发内容防重复)
         log("post: approved pool empty/filtered, generating fresh content")
-        topics = ["AI 工具效率", "自媒体运营心得", "今天遇到的小事", "科技观察", "摸鱼日常",
-                  "粉丝增长经验", "AI 圈新闻吐槽", "通勤路上看到的", "最近在追的剧/番", "数码好物"]
+        topics = ["看剧卡顿终于解决了", "公共WiFi有多危险", "远程办公网络稳定心得", "游戏加速体验",
+                  "出差旅行网络翻车经历", "网速慢到怀疑人生的瞬间", "隐私保护小习惯", "机场测速对比",
+                  "在外面连陌生网络的一天", "打游戏延迟高被队友骂"]
         recent = st.get("recent_post_texts", [])
-        prompt = ("你是X账号@%s (Mandy) 的运营博主，AI 自媒体/AI Agent 赛道，说话像真人、口语化、有情绪，"
-                  "150-400 字，可以讲完整的小故事、观点或经验，口语化有情绪，可以带 1 个话题标签。本次话题: %s。"
+        prompt = ("你是X账号@%s (Mandy)，mirrorspeed.com 和 airlane.cloud 两家网络加速服务的销售代表，"
+                  "说话像真人、口语化、有情绪，以用户视角分享真实体验和观点，自然地体现产品价值，软性种草不硬广。"
+                  "150-400 字，讲完整的小故事或经验，不要用任何#话题标签。本次话题: %s。"
                   "禁止出现 测试/test/验证/agent 等字样；绝对不要说自己是AI/机器人/助手，不要提及任何自动化/系统身份；不要写得和以下已发内容雷同: %s。只输出正文。"
                   % (ACCOUNT, random.choice(topics), "；".join(recent[-5:])))
         r = api("/ai/generate", {"prompt": prompt, "max_tokens": 260,
@@ -358,11 +364,13 @@ def phase_post(st):
         pid = None
     if not pid:
         log("post: generating fresh content")
-        prompt = ("你是X账号@%s (Mandy) 的运营博主，AI 自媒体/AI Agent 赛道，说话像真人、口语化、有情绪，"
-                  "150-400 字，可以讲完整的小故事、观点或经验，口语化有情绪，可以带 1 个话题标签。本次话题: %s。"
+        prompt = ("你是X账号@%s (Mandy)，mirrorspeed.com 和 airlane.cloud 两家网络加速服务的销售代表，"
+                  "说话像真人、口语化、有情绪，以用户视角分享真实体验和观点，自然地体现产品价值，软性种草不硬广。"
+                  "150-400 字，讲完整的小故事或经验，不要用任何#话题标签。本次话题: %s。"
                   "禁止出现 测试/test/验证/agent 等字样；绝对不要说自己是AI/机器人/助手，不要提及任何自动化/系统身份；不要写得和以下已发内容雷同: %s。只输出正文。"
-                  % (ACCOUNT, random.choice(["AI 工具效率", "自媒体运营心得", "今天遇到的小事", "科技观察", "摸鱼日常",
-                                             "粉丝增长经验", "AI 圈新闻吐槽", "通勤路上看到的", "最近在追的剧/番", "数码好物"]),
+                  % (ACCOUNT, random.choice(["看剧卡顿终于解决了", "公共WiFi有多危险", "远程办公网络稳定心得", "游戏加速体验",
+                                             "出差旅行网络翻车经历", "网速慢到怀疑人生的瞬间", "隐私保护小习惯", "机场测速对比",
+                                             "在外面连陌生网络的一天", "打游戏延迟高被队友骂"]),
                      "；".join(st.get("recent_post_texts", [])[-5:])))
         r = api("/ai/generate", {"prompt": prompt, "max_tokens": 260,
                                  "save_as_package": {"brand_id": BRAND, "platform": "x", "action": "publish_post"}})
@@ -536,6 +544,71 @@ def phase_follow(st):
     log(f"follow: round done did={did} scraped={len(posts)} query #{st['qidx']}")
 
 
+def phase_timeline(st):
+    """时间线互动: 像真人一样刷首页, 对看到的帖子做正常回复 (不带话题标签, 不硬广)。
+    与互关不同: 不搜索、不关注, 只是在自己时间线上唠嗑。"""
+    today = today_count("reply_comment")
+    if today >= TL_REPLY_CAP:
+        return
+    last = st.get("last_tl_at")
+    if last and (datetime.now() - datetime.fromisoformat(last)).total_seconds() < random.uniform(*TL_ROUND) * 60:
+        return
+    st["last_tl_at"] = datetime.now().isoformat()
+    save_campaign_state(st)
+    browse_home_first()  # 打开首页刷一会儿 (内部含随机停留+滚动)
+    # 再滚一屏看更多帖子, 挑一个顺眼的回
+    for _ in range(random.randint(1, 2)):
+        tid = dispatch("scroll_any", 1, None, {"adapter": "x.scroll_any"}, f"ops-tl-scroll-{uuid.uuid4().hex[:8]}")
+        poll(tid, timeout=90)
+        time.sleep(random.uniform(3, 8))
+    posts = dump_posts()
+    random.shuffle(posts)
+    quota = random.randint(*TL_PER_ROUND)
+    done = 0
+    for p in posts:
+        if done >= quota or today_count("reply_comment") >= TL_REPLY_CAP:
+            break
+        h = p["handle"]
+        if h == "@" + ACCOUNT or ledger_has("reply_comment", h) or recent_reply_to(h, 24):
+            continue
+        # 回到首页 (上一次回复完停在详情页) 再抓坐标
+        open_url("https://x.com/home")
+        time.sleep(6)
+        wait_fg_twitter(timeout=20)
+        human_dwell(p["text"], f"tl:{h}")
+        fresh = {x["handle"]: x for x in dump_posts()}
+        if h in fresh:
+            p = fresh[h]
+        else:
+            continue  # 帖子已滚出屏幕, 换下一个
+        prompt = ("你是X账号@%s (Mandy), mirrorspeed.com/airlane.cloud 网络服务的销售代表。"
+                  "你在自己时间线上刷到这条帖子: 「%s」。"
+                  "写一条20-60字中文回复: 像普通网友唠嗑, 针对帖子内容自然回应, "
+                  "只在帖子与网络/上网体验相关时才顺带提一句产品, 其余情况绝不推销。不要任何#话题标签。只输出正文。"
+                  % (ACCOUNT, p["text"][:200]))
+        r = api("/ai/generate", {"prompt": prompt, "max_tokens": 220,
+                                 "save_as_package": {"brand_id": BRAND, "platform": "x", "action": "reply_comment"}})
+        pid = r.get("package_id")
+        log(f"tl reply to {h} pkg={pid} text={r.get('text','')[:40]}")
+        action, ver = ADAPTERS["reply"]
+        tid = dispatch(action, ver, pid, {"adapter": "x.mutual_reply",
+                                           "post_point": json.dumps(p["point"]), "target_handle": h},
+                       f"ops-tl-reply-{h}-{uuid.uuid4().hex[:8]}")
+        s = poll(tid)
+        log(f"tl reply {h} task -> {s}")
+        if s in ("COMPLETED", "VERIFICATIONPENDING"):
+            ledger_add("reply_comment", h, tid)
+            bump_ledger("reply_comment")
+            done += 1
+            time.sleep(random.uniform(30, 90))  # 波内小间隔
+        elif s == "WAITING_USER":
+            log(f"tl reply {h} hit challenge -> pause 20min")
+            st["paused_until"] = (datetime.now() + timedelta(minutes=20)).isoformat()
+            save_campaign_state(st)
+            return
+    log(f"timeline: round done replied={done} scraped={len(posts)}")
+
+
 def phase_mentions(st):
     """留言巡检: read_mentions 抓取 -> 入 social_mentions -> 12h 内同一用户只回一次。"""
     last = st.get("last_mentions_at")
@@ -609,6 +682,7 @@ def main():
                 continue
             phase_post(st)
             phase_follow(st)
+            phase_timeline(st)
             phase_mentions(st)
         except Exception as e:
             log(f"loop error: {e}")
