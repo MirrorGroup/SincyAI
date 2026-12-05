@@ -261,6 +261,20 @@ async fn create_agency(
                 "owner password must be at least 8 characters",
             )));
         }
+        let email = email.trim().to_lowercase();
+        let taken = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM agency_members WHERE email = $1)",
+        )
+        .bind(&email)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
+        if taken {
+            return Err(app_error_response(AppError::non_retryable(
+                "email_taken",
+                "this email is already registered",
+            )));
+        }
         let hash = password::hash_password(password).map_err(|e| {
             app_error_response(AppError::non_retryable("auth_failed", e.to_string()))
         })?;
@@ -270,7 +284,7 @@ async fn create_agency(
         )
         .bind(member_id)
         .bind(id)
-        .bind(email)
+        .bind(&email)
         .bind(&hash)
         .execute(pool)
         .await
