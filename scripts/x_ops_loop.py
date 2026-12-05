@@ -26,7 +26,7 @@ ENV = dict(os.environ)
 ENV["MSYS_NO_PATHCONV"] = "1"
 ENV["PYTHONIOENCODING"] = "utf-8"
 
-DB = "postgres://postgres:password@127.0.0.1:5432/sincy_prod"
+DB = "postgres://sincy_app:SincyVps2026Prod@127.0.0.1:15432/sincy_prod"  # 经网关隧道到 VPS
 PSQL = ["D:/PostgreSQL/pgsql/bin/psql.exe", DB]
 ADB = ["D:/Android/Sdk/platform-tools/adb.exe", "-s", "eb5475e6"]
 BASE = "http://127.0.0.1:18081/api/v1"
