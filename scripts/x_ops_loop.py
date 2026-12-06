@@ -75,7 +75,7 @@ QUERIES = ["%23%E4%BA%92%E5%85%B3", "%23%E4%BA%92%E7%B2%89", "%23%E4%BA%92fo",
            "%23%E4%BA%A4%E5%8F%8B", "%23%E6%96%B0%E4%BA%BA%E6%B1%82%E5%85%B3%E6%AC%A2",
            "%23%E8%93%9DV%E4%BA%92%E5%85%B3"]
 
-ADAPTERS = {"publish": ("publish_post", 13), "follow": ("follow_profile", 4),
+ADAPTERS = {"publish": ("publish_post", 14), "follow": ("follow_profile", 4),
             "reply": ("mutual_reply", 21), "reply_mention": ("reply_mention", 2),
             "read_mentions": ("read_mentions", 6)}
 

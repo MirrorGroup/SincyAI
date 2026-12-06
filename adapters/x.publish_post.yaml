@@ -2,7 +2,7 @@
 # v12: home 锚点从 scaffold_home_tabbed 改为 action_bar_root (前者在 a11y 中不稳定)。其余链路不变。
 说明: 本文件中 tap_at/swipe_path 坐标均以 1080x2184 为基准分辨率书写, 设备端会按实际屏幕等比缩放。
 adapter: x.publish_post
-version: 13
+version: 14
 app:
   package: com.twitter.android
   version_range: ">=10.0"
@@ -13,6 +13,8 @@ screens:
   home:
     anchors:
       - { id: "action_bar_root" }   # v12: 主页脚手架 id 不稳定, action_bar_root 在 X 各页都可见
+      - { id: "home_navigation_bar_title" }   # v14: 首页专属; profile/composer 都没有它,
+        #     防止 expect:home 在其他页误匹配后 tap_at 点歪坐标
   composer:
     anchors:
       - { id: "ComposerRoot" }
