@@ -4,7 +4,7 @@
 //! create agency -> capability matrix -> route -> quota reserve -> execute
 //! (mock adapter until real platform审核 passes) -> receipt -> route audit.
 //! Tenant context comes from the authenticated principal; in this dev slice
-//! it is the `x-agency-id` header (JWT wiring lands with WP-03 auth routes).
+//! it is verified JWT claims only — never client-supplied headers.
 
 use axum::{
     Json, Router,
@@ -49,13 +49,17 @@ pub fn routes() -> Router<AppState> {
         .route("/agent/tasks/{id}", get(get_agent_task))
         .route("/agencies", post(create_agency))
         .route("/agencies/me", get(get_my_agency))
-        .route("/agencies/me/members", get(list_members).post(create_member))
+        .route(
+            "/agencies/me/members",
+            get(list_members).post(create_member),
+        )
         .route("/agencies/me/members/{id}", patch(update_member))
         .route("/capabilities", get(list_capabilities))
         .route("/tasks", get(list_tasks))
         .route("/tasks/publish", post(publish_task))
         .route("/tasks/{id}/route", get(get_task_route))
         .route("/tasks/{id}/retry", post(retry_task))
+        .route("/tasks/{id}/resolve", post(resolve_task))
         .route("/devices", get(list_devices))
         .route("/devices/{id}/revoke", post(revoke_device))
         .route("/devices/{id}/rotate", post(rotate_device))
@@ -111,9 +115,15 @@ fn cors_layer() -> tower_http::cors::CorsLayer {
         .split(',')
         .filter_map(|o| o.trim().parse::<axum::http::HeaderValue>().ok())
         .collect();
+    // fail-closed: 配置解析不出任何合法 origin 时拒绝所有跨域, 而不是静默放开
+    if allow_origin.is_empty() {
+        tracing::warn!(
+            "SINCY_CORS_ORIGINS produced no valid origins; denying all cross-origin requests"
+        );
+    }
     tower_http::cors::CorsLayer::new()
         .allow_origin(if allow_origin.is_empty() {
-            AllowOrigin::any()
+            AllowOrigin::list(Vec::<axum::http::HeaderValue>::new())
         } else {
             AllowOrigin::list(allow_origin)
         })
@@ -239,12 +249,59 @@ async fn create_agency(
     State(state): State<AppState>,
     Json(body): Json<CreateAgencyBody>,
 ) -> Result<Json<Value>, Response> {
+    // 注册限流: 全局滑动窗口, 防批量刷机构 (隧道部署下无可靠 client IP)
+    {
+        let mut rl = state.rate_limits.lock().unwrap();
+        let cutoff = std::time::Instant::now() - std::time::Duration::from_secs(3600);
+        while rl.agency_signups.front().is_some_and(|t| *t < cutoff) {
+            rl.agency_signups.pop_front();
+        }
+        if rl.agency_signups.len() >= crate::state::RateLimits::SIGNUP_MAX_PER_HOUR {
+            return Err(app_error_response(AppError::non_retryable(
+                "rate_limited",
+                "too many new agencies; try again later",
+            )));
+        }
+        rl.agency_signups.push_back(std::time::Instant::now());
+    }
     let pool = state.pool().map_err(app_error_response)?;
+    // 先验后写: 校验失败绝不留下半截机构行 (agency+owner 必须同事务落库)
+    let owner = match (&body.owner_email, &body.owner_password) {
+        (Some(e), Some(p)) => Some((e.trim().to_lowercase(), p.clone())),
+        _ => None,
+    };
+    if let Some((_, p)) = &owner
+        && p.len() < 8
+    {
+        return Err(app_error_response(AppError::non_retryable(
+            "weak_password",
+            "owner password must be at least 8 characters",
+        )));
+    }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
+    if let Some((email, _)) = &owner {
+        let taken = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM agency_members WHERE email = $1)",
+        )
+        .bind(email)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
+        if taken {
+            return Err(app_error_response(AppError::non_retryable(
+                "email_taken",
+                "this email is already registered",
+            )));
+        }
+    }
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO agencies (id, name) VALUES ($1, $2)")
         .bind(id)
         .bind(&body.name)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| {
             app_error_response(AppError::non_retryable(
@@ -254,27 +311,7 @@ async fn create_agency(
         })?;
     // 正式产品化: 建机构时可同时创建 owner 成员并直接签发登录令牌
     let mut token: Option<String> = None;
-    if let (Some(email), Some(password)) = (&body.owner_email, &body.owner_password) {
-        if password.len() < 8 {
-            return Err(app_error_response(AppError::non_retryable(
-                "weak_password",
-                "owner password must be at least 8 characters",
-            )));
-        }
-        let email = email.trim().to_lowercase();
-        let taken = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM agency_members WHERE email = $1)",
-        )
-        .bind(&email)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
-        if taken {
-            return Err(app_error_response(AppError::non_retryable(
-                "email_taken",
-                "this email is already registered",
-            )));
-        }
+    if let Some((email, password)) = &owner {
         let hash = password::hash_password(password).map_err(|e| {
             app_error_response(AppError::non_retryable("auth_failed", e.to_string()))
         })?;
@@ -284,9 +321,9 @@ async fn create_agency(
         )
         .bind(member_id)
         .bind(id)
-        .bind(&email)
+        .bind(email)
         .bind(&hash)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| {
             app_error_response(AppError::non_retryable(
@@ -307,6 +344,9 @@ async fn create_agency(
                 })?,
         );
     }
+    tx.commit()
+        .await
+        .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
     Ok(Json(json!({ "id": id, "name": body.name, "token": token })))
 }
 
@@ -384,6 +424,7 @@ async fn publish_task(
     axum::extract::Extension(auth): axum::extract::Extension<crate::auth::AuthCtx>,
     Json(body): Json<PublishTaskBody>,
 ) -> Result<Json<PublishTaskResponse>, Response> {
+    require_manager(&auth)?;
     let pool = state.pool().map_err(app_error_response)?;
     // agency_id 一律来自 JWT, 不信任客户端传参 (Guide 6)
     if let Some(a) = body.agency_id
@@ -855,6 +896,7 @@ async fn retry_task(
     axum::extract::Extension(auth): axum::extract::Extension<crate::auth::AuthCtx>,
     body: Option<Json<RetryBody>>,
 ) -> Result<Json<Value>, Response> {
+    require_manager(&auth)?;
     let pool = state.pool().map_err(app_error_response)?;
     let force: bool = body.as_ref().map(|b| b.force).unwrap_or(false);
     // FAILED_FINAL (side_effect 已发生) 禁止重试, 防止重复发布; force=true 仅人工显式确认
@@ -898,6 +940,75 @@ async fn retry_task(
         "task_id": row.get::<Uuid, _>("id"),
         "state": row.get::<String, _>("state"),
         "attempt": row.get::<i32, _>("attempt"),
+    })))
+}
+
+/// POST /tasks/{id}/resolve — VERIFICATIONPENDING 的人工结案通道。
+///
+/// side_effect 之后结果不确定的任务必须经人工/外部核验结案, 否则永远悬挂:
+/// {"outcome": "confirmed"}  → PUBLISHED   (在平台侧确认内容已发出)
+/// {"outcome": "refuted"}    → FAILED_FINAL (确认未发出; 可用新幂等键重发)
+#[derive(Debug, Deserialize)]
+struct ResolveTaskBody {
+    outcome: String,
+    note: Option<String>,
+}
+
+async fn resolve_task(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    axum::extract::Extension(auth): axum::extract::Extension<crate::auth::AuthCtx>,
+    Json(body): Json<ResolveTaskBody>,
+) -> Result<Json<Value>, Response> {
+    require_manager(&auth)?;
+    let pool = state.pool().map_err(app_error_response)?;
+    let target = match body.outcome.as_str() {
+        "confirmed" => "PUBLISHED",
+        "refuted" => "FAILED_FINAL",
+        _ => {
+            return Err(app_error_response(AppError::non_retryable(
+                "bad_outcome",
+                "outcome must be confirmed|refuted",
+            )));
+        }
+    };
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
+    let row = sqlx::query(
+        "UPDATE device_tasks SET state = $1, updated_at = now()
+         WHERE id = $2 AND agency_id = $3 AND state = 'VERIFICATIONPENDING'
+         RETURNING id",
+    )
+    .bind(target)
+    .bind(id)
+    .bind(auth.agency_id.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?
+    .ok_or_else(|| {
+        app_error_response(AppError::non_retryable(
+            "not_pending",
+            "task not found or not in VERIFICATIONPENDING",
+        ))
+    })?;
+    sqlx::query(
+        "INSERT INTO task_events (agency_id, task_id, event, from_state, to_state, detail) VALUES ($1, $2, 'task.resolve', 'VERIFICATIONPENDING', $3, $4)",
+    )
+    .bind(auth.agency_id.as_uuid())
+    .bind(id)
+    .bind(target)
+    .bind(json!({ "outcome": body.outcome, "note": body.note, "resolved_by": auth.member_id }))
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
+    tx.commit()
+        .await
+        .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
+    Ok(Json(json!({
+        "task_id": row.get::<Uuid, _>("id"),
+        "state": target,
     })))
 }
 
@@ -957,6 +1068,7 @@ async fn create_kill_switch(
     axum::extract::Extension(auth): axum::extract::Extension<crate::auth::AuthCtx>,
     Json(body): Json<CreateKillSwitchBody>,
 ) -> Result<Json<Value>, Response> {
+    require_manager(&auth)?;
     let pool = state.pool().map_err(app_error_response)?;
     let id = Uuid::new_v4();
     let jwt_agency = *auth.agency_id.as_uuid();
@@ -997,18 +1109,23 @@ async fn create_kill_switch(
 async fn remove_kill_switch(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
+    axum::extract::Extension(auth): axum::extract::Extension<crate::auth::AuthCtx>,
 ) -> Result<Json<Value>, Response> {
+    require_manager(&auth)?;
     let pool = state.pool().map_err(app_error_response)?;
-    let res = sqlx::query("UPDATE kill_switches SET active = false WHERE id = $1")
-        .bind(id)
-        .execute(pool)
-        .await
-        .map_err(|e| {
-            app_error_response(AppError::non_retryable(
-                "kill_switch_update_failed",
-                e.to_string(),
-            ))
-        })?;
+    // 租户只能解除本租户的开关; 全局 (agency_id IS NULL) 归平台管理员
+    let res =
+        sqlx::query("UPDATE kill_switches SET active = false WHERE id = $1 AND agency_id = $2")
+            .bind(id)
+            .bind(auth.agency_id.as_uuid())
+            .execute(pool)
+            .await
+            .map_err(|e| {
+                app_error_response(AppError::non_retryable(
+                    "kill_switch_update_failed",
+                    e.to_string(),
+                ))
+            })?;
     if res.rows_affected() == 0 {
         return Err(app_error_response(AppError::non_retryable(
             "not_found",
@@ -1056,6 +1173,20 @@ pub fn app_error_response(err: AppError) -> Response {
     let mut body = err.to_body();
     if body.error.request_id.is_empty() {
         body.error.request_id = RequestId::new().to_string();
+    }
+    // 内部错误对外脱敏: db/http/io 等技术细节只进日志, 不给客户端泄 schema/连接串
+    const INTERNAL_CODES: &[&str] = &[
+        "db",
+        "http",
+        "io_error",
+        "agency_create_failed",
+        "member_create_failed",
+        "auth_failed",
+        "token_issue_failed",
+    ];
+    if INTERNAL_CODES.contains(&err.code) {
+        tracing::error!(request_id = %body.error.request_id, error = %err, "internal error sanitized for client");
+        body.error.message = format!("internal error (ref {})", body.error.request_id);
     }
     (status, Json(body)).into_response()
 }
@@ -1164,13 +1295,28 @@ struct UpdateMemberBody {
     password: Option<String>,
 }
 
-fn require_owner(auth: &crate::auth::AuthCtx) -> Result<(), Response> {
+#[allow(clippy::result_large_err)]
+pub(crate) fn require_owner(auth: &crate::auth::AuthCtx) -> Result<(), Response> {
     if auth.roles.iter().any(|r| r == "owner") {
         Ok(())
     } else {
         Err(app_error_response(AppError::non_retryable(
             "forbidden",
             "owner role required",
+        )))
+    }
+}
+
+/// 执行侧操作 (审批/发布/重试/急停/派发) 需要 owner 或 manager;
+/// member 只保留读取与草稿创建 (workspace 角色承诺落地)。
+#[allow(clippy::result_large_err)]
+pub(crate) fn require_manager(auth: &crate::auth::AuthCtx) -> Result<(), Response> {
+    if auth.roles.iter().any(|r| r == "owner" || r == "manager") {
+        Ok(())
+    } else {
+        Err(app_error_response(AppError::non_retryable(
+            "forbidden",
+            "owner or manager role required",
         )))
     }
 }
@@ -1236,9 +1382,8 @@ async fn create_member(
             "email already registered",
         )));
     }
-    let hash = password::hash_password(&body.password).map_err(|e| {
-        app_error_response(AppError::non_retryable("auth_failed", e.to_string()))
-    })?;
+    let hash = password::hash_password(&body.password)
+        .map_err(|e| app_error_response(AppError::non_retryable("auth_failed", e.to_string())))?;
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO agency_members (id, agency_id, email, role, password_hash, active) VALUES ($1, $2, $3, $4, $5, true)",
@@ -1251,7 +1396,9 @@ async fn create_member(
     .execute(pool)
     .await
     .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
-    Ok(Json(json!({ "id": id, "email": email, "role": role, "active": true })))
+    Ok(Json(
+        json!({ "id": id, "email": email, "role": role, "active": true }),
+    ))
 }
 
 async fn update_member(
@@ -1276,12 +1423,64 @@ async fn update_member(
             "role must be owner/manager/member",
         )));
     }
+    if let Some(pw) = &body.password
+        && pw.len() < 8
+    {
+        return Err(app_error_response(AppError::non_retryable(
+            "bad_request",
+            "password >= 8 chars",
+        )));
+    }
+    // 目标必须是本租户成员
+    let current =
+        sqlx::query("SELECT role, active FROM agency_members WHERE id = $1 AND agency_id = $2")
+            .bind(id)
+            .bind(auth.agency_id.as_uuid())
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?
+            .ok_or_else(|| {
+                app_error_response(AppError::non_retryable("not_found", "member not found"))
+            })?;
+    // 最后 owner 守卫: 降级 owner 或停用 owner 时, 必须还剩至少一个 active owner
+    let demoting_owner =
+        (!role.is_empty() && role != "owner" && current.get::<String, _>("role") == "owner")
+            || (body.active == Some(false)
+                && current.get::<String, _>("role") == "owner"
+                && current.get::<bool, _>("active"));
+    if demoting_owner {
+        let others = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM agency_members WHERE agency_id = $1 AND role = 'owner' AND active AND id <> $2",
+        )
+        .bind(auth.agency_id.as_uuid())
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
+        if others == 0 {
+            return Err(app_error_response(AppError::non_retryable(
+                "last_owner",
+                "cannot remove the last active owner of the agency",
+            )));
+        }
+    }
+    let hash = match &body.password {
+        Some(pw) => Some(password::hash_password(pw).map_err(|e| {
+            app_error_response(AppError::non_retryable("auth_failed", e.to_string()))
+        })?),
+        None => None,
+    };
+    // 三段字段更新必须同事务提交, 中途失败不留半改状态
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
     if !role.is_empty() {
         sqlx::query("UPDATE agency_members SET role = $1 WHERE id = $2 AND agency_id = $3")
             .bind(&role)
             .bind(id)
             .bind(auth.agency_id.as_uuid())
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
     }
@@ -1290,28 +1489,24 @@ async fn update_member(
             .bind(active)
             .bind(id)
             .bind(auth.agency_id.as_uuid())
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
     }
-    if let Some(pw) = body.password {
-        if pw.len() < 8 {
-            return Err(app_error_response(AppError::non_retryable(
-                "bad_request",
-                "password >= 8 chars",
-            )));
-        }
-        let hash = password::hash_password(&pw).map_err(|e| {
-            app_error_response(AppError::non_retryable("auth_failed", e.to_string()))
-        })?;
-        sqlx::query("UPDATE agency_members SET password_hash = $1 WHERE id = $2 AND agency_id = $3")
-            .bind(&hash)
-            .bind(id)
-            .bind(auth.agency_id.as_uuid())
-            .execute(pool)
-            .await
-            .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
+    if let Some(h) = &hash {
+        sqlx::query(
+            "UPDATE agency_members SET password_hash = $1 WHERE id = $2 AND agency_id = $3",
+        )
+        .bind(h)
+        .bind(id)
+        .bind(auth.agency_id.as_uuid())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
     }
+    tx.commit()
+        .await
+        .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
     let row = sqlx::query(
         "SELECT id, email, role, active FROM agency_members WHERE id = $1 AND agency_id = $2",
     )
@@ -1320,9 +1515,7 @@ async fn update_member(
     .fetch_optional(pool)
     .await
     .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?
-    .ok_or_else(|| {
-        app_error_response(AppError::non_retryable("not_found", "member not found"))
-    })?;
+    .ok_or_else(|| app_error_response(AppError::non_retryable("not_found", "member not found")))?;
     Ok(Json(json!({
         "id": row.get::<Uuid, _>("id"),
         "email": row.get::<String, _>("email"),
@@ -1587,6 +1780,7 @@ async fn start_device_registration(
     axum::extract::Extension(auth): axum::extract::Extension<crate::auth::AuthCtx>,
     Json(body): Json<RegisterStartBody>,
 ) -> Result<Json<Value>, Response> {
+    require_owner(&auth)?;
     let pool = state.pool().map_err(app_error_response)?;
     let agency_id = auth.agency_id;
     let mgr = DeviceManager::new(pool, state.jwt_secret());
@@ -1626,6 +1820,7 @@ async fn create_pairing_code(
     axum::extract::Extension(auth): axum::extract::Extension<crate::auth::AuthCtx>,
     Json(body): Json<PairingCodeBody>,
 ) -> Result<Json<Value>, Response> {
+    require_owner(&auth)?;
     let pool = state.pool().map_err(app_error_response)?;
     let mgr = DeviceManager::new(pool, state.jwt_secret());
     let ttl = chrono::Duration::minutes(body.ttl_minutes.unwrap_or(10).clamp(1, 60));
@@ -1792,6 +1987,7 @@ async fn run_setup(
     axum::extract::Extension(auth): axum::extract::Extension<crate::auth::AuthCtx>,
     Json(body): Json<SetupRunBody>,
 ) -> Result<Json<Value>, Response> {
+    require_manager(&auth)?;
     let pool = state.pool().map_err(app_error_response)?;
     let agency = auth.agency_id;
     // 急停检查 (global +租户)
@@ -1979,6 +2175,7 @@ async fn reply_auto(
     axum::extract::Extension(auth): axum::extract::Extension<crate::auth::AuthCtx>,
     Json(body): Json<ReplyAutoBody>,
 ) -> Result<Json<Value>, Response> {
+    require_manager(&auth)?;
     let pool = state.pool().map_err(app_error_response)?;
     let agency = auth.agency_id;
     let topic = body.topic.trim().to_string();
@@ -2306,6 +2503,7 @@ async fn revoke_device(
     Path(id): Path<Uuid>,
     axum::extract::Extension(auth): axum::extract::Extension<crate::auth::AuthCtx>,
 ) -> Result<Json<Value>, Response> {
+    require_owner(&auth)?;
     let pool = state.pool().map_err(app_error_response)?;
     let mgr = sincy_device::DeviceManager::new(pool, state.jwt_secret());
     mgr.revoke(auth.agency_id, id)
@@ -2320,6 +2518,7 @@ async fn rotate_device(
     Path(id): Path<Uuid>,
     axum::extract::Extension(auth): axum::extract::Extension<crate::auth::AuthCtx>,
 ) -> Result<Json<Value>, Response> {
+    require_owner(&auth)?;
     let pool = state.pool().map_err(app_error_response)?;
     let mgr = sincy_device::DeviceManager::new(pool, state.jwt_secret());
     let st = mgr
@@ -2912,6 +3111,7 @@ async fn approve_package(
     axum::extract::Extension(auth): axum::extract::Extension<crate::auth::AuthCtx>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, Response> {
+    require_manager(&auth)?;
     let pool = state.pool().map_err(app_error_response)?;
     let upd = sqlx::query(
         "UPDATE publishing_packages SET approval_status = 'approved'

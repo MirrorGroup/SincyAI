@@ -56,12 +56,22 @@ pub struct MockSnapshot {
 
 impl MockSnapshot {
     pub fn new(node_ids: Vec<String>, texts: Vec<String>) -> Self {
-        Self { node_ids, texts, nodes: Vec::new(), fg: String::new() }
+        Self {
+            node_ids,
+            texts,
+            nodes: Vec::new(),
+            fg: String::new(),
+        }
     }
     pub fn with_nodes(nodes: Vec<crate::scanner::NodeView>) -> Self {
         let node_ids = nodes.iter().map(|n| n.id.clone()).collect();
         let texts = nodes.iter().map(|n| n.text.clone()).collect();
-        Self { node_ids, texts, nodes, fg: String::new() }
+        Self {
+            node_ids,
+            texts,
+            nodes,
+            fg: String::new(),
+        }
     }
     pub fn with_fg(mut self, fg: &str) -> Self {
         self.fg = fg.to_string();
@@ -266,6 +276,36 @@ pub enum ExecStatus {
     Failed(String),
 }
 
+/// 感知故障判定 (MIUI a11y 已知问题): 快照只剩 systemui 窗口或完全为空。
+/// 这不是"屏幕未知", 是传感器读不到 App 窗口 — 绝不能按 UNKNOWN 处理
+/// (那会在耗尽 recovery 后盲点 BACK, side_effect 之后按返回键是真实输入),
+/// 只能纯等待重试。
+fn perception_broken(snap: &dyn ScreenSnapshot) -> bool {
+    let nodes = snap.nodes();
+    // 只在"有内容但只剩 systemui/android 窗口"时判定 — 这是真机上唯一观测到的
+    // 故障签名。空 nodes 保持旧的 UNKNOWN 路径 (mock 快照普遍不带 nodes)。
+    if nodes.is_empty() {
+        return false;
+    }
+    let mut any_id = false;
+    for n in &nodes {
+        if n.id.is_empty() {
+            continue;
+        }
+        any_id = true;
+        if !n.id.starts_with("com.android.systemui") && !n.id.starts_with("android:") {
+            return false;
+        }
+    }
+    // 全空 id 的快照信息量同样为零
+    any_id
+}
+
+/// verify 单快照在陈旧 a11y 树下必误判, 允许有限次重采样 (纯感知, 无动作)。
+const VERIFY_OBSERVE_ATTEMPTS: u32 = 24;
+/// 感知故障最多容忍 ~90s (120 × 700ms settle) 再判死刑。
+const PERCEPTION_FAIL_LIMIT: u32 = 120;
+
 /// Why a screen matched.
 #[derive(Debug, Clone)]
 pub struct ScreenMatch {
@@ -377,6 +417,7 @@ impl<'a> Interpreter<'a> {
         let mut recoveries_left = self.max_safe_recoveries;
         let mut consecutive_timeouts = 0u32;
         let mut consecutive_unknowns = 0u32;
+        let mut perception_fails = 0u32;
 
         for (i, step) in self.def.flow.iter().enumerate() {
             // OBSERVE -> IDENTIFY -> GUARD: re-observe within the SAME step until
@@ -408,6 +449,37 @@ impl<'a> Interpreter<'a> {
                     break m;
                 }
                 if m.screen_id == "UNKNOWN" {
+                    // 感知故障 (a11y 只剩 systemui / 空快照): 只是传感器读不到,
+                    // 屏幕本身可能完全正常 — 纯等待重试, 不消耗 recovery 不按 BACK。
+                    if perception_broken(&*snap) {
+                        perception_fails += 1;
+                        if perception_fails > PERCEPTION_FAIL_LIMIT {
+                            // 传感器死透: side_effect 之后的结论必须是不确定,
+                            // 之前的步骤还没副作用, 直接失败可安全重试。
+                            rt.status = Some(if rt.side_effect_done {
+                                ExecStatus::VerificationPending(format!(
+                                    "perception unavailable for {PERCEPTION_FAIL_LIMIT} polls at step {i}"
+                                ))
+                            } else {
+                                ExecStatus::Failed(format!(
+                                    "perception unavailable for {PERCEPTION_FAIL_LIMIT} polls at step {i}"
+                                ))
+                            });
+                            return rt;
+                        }
+                        let settle = FlowStep {
+                            expect: step.expect.clone(),
+                            action: ActionKind::Wait,
+                            target: None,
+                            value: Some("700".into()),
+                            side_effect: false,
+                            verify: false,
+                            capture: None,
+                        };
+                        let _ = io.perform(&settle);
+                        continue; // re-observe
+                    }
+                    perception_fails = 0;
                     // whitelisted safe recovery first: only Back / CloseDialog.
                     // 冷启动加载屏 (如 X MainLanding) 会在几秒内渲染出目标屏, 此时
                     // 立即 BACK 会直接把 App 踢回启动器。因此先纯等待, 连续多次
@@ -587,20 +659,39 @@ impl<'a> Interpreter<'a> {
                 }));
             }
 
-            // VERIFY: post-condition — next observe must not be UNKNOWN/challenge
+            // VERIFY: post-condition — 有限次重采样, 一次陈旧 a11y 帧不能判定不确定。
+            // UNKNOWN(含感知故障) 时纯等待重试; 一旦出现 challenge 立即 WAITING_USER。
             if step.verify {
-                let snap2 = io.snapshot();
-                let m2 = identify_screen(&*snap2, &self.def.screens, challenge.as_deref());
-                if Some(m2.screen_id.as_str()) == challenge.as_deref() {
-                    rt.events.push(ExecEvent::ChallengeDetected {
-                        screen_id: m2.screen_id.clone(),
-                    });
-                    rt.status = Some(ExecStatus::WaitingUser(format!(
-                        "challenge after side_effect step {i}"
-                    )));
-                    return rt;
+                let mut pending = None;
+                for _ in 0..VERIFY_OBSERVE_ATTEMPTS {
+                    let snap2 = io.snapshot();
+                    let m2 = identify_screen(&*snap2, &self.def.screens, challenge.as_deref());
+                    if Some(m2.screen_id.as_str()) == challenge.as_deref() {
+                        rt.events.push(ExecEvent::ChallengeDetected {
+                            screen_id: m2.screen_id.clone(),
+                        });
+                        rt.status = Some(ExecStatus::WaitingUser(format!(
+                            "challenge after side_effect step {i}"
+                        )));
+                        return rt;
+                    }
+                    if m2.screen_id != "UNKNOWN" {
+                        pending = None;
+                        break;
+                    }
+                    pending = Some(m2);
+                    let settle = FlowStep {
+                        expect: step.expect.clone(),
+                        action: ActionKind::Wait,
+                        target: None,
+                        value: Some("1000".into()),
+                        side_effect: false,
+                        verify: false,
+                        capture: None,
+                    };
+                    let _ = io.perform(&settle);
                 }
-                if m2.screen_id == "UNKNOWN" {
+                if pending.is_some() {
                     rt.status = Some(ExecStatus::VerificationPending(format!(
                         "post-condition of step {i} not met"
                     )));

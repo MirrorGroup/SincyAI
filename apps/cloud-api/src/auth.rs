@@ -32,9 +32,16 @@ pub struct AuthCtx {
 
 /// Process-global JWT verifier for the auth middleware (set once at startup).
 static AUTH_JWT: OnceLock<Arc<JwtIssuer>> = OnceLock::new();
+/// Process-global pool for the per-request member `active` re-check
+/// (停用成员立即失效, 不等 JWT 过期)。未设置时跳过复核 (无库测试环境)。
+static AUTH_POOL: OnceLock<sqlx::PgPool> = OnceLock::new();
 
 pub fn init_auth(secret: &[u8], ttl_minutes: i64) {
     let _ = AUTH_JWT.set(Arc::new(JwtIssuer::new(secret, ttl_minutes)));
+}
+
+pub fn init_auth_pool(pool: sqlx::PgPool) {
+    let _ = AUTH_POOL.set(pool);
 }
 
 pub fn auth_jwt() -> Option<&'static Arc<JwtIssuer>> {
@@ -96,8 +103,33 @@ pub async fn auth_middleware(mut req: Request, next: Next) -> Response {
                     ));
                 }
             };
+            let member_id = Uuid::parse_str(&claims.sub).unwrap_or_else(|_| Uuid::nil());
+            // 成员 token (非 device): 复核 agency_members.active — 停用立即生效,
+            // 不依赖 JWT 过期。device token 的 sub 是设备 id, 跳过。
+            if claims.roles.iter().any(|r| r != "device")
+                && let Some(pool) = AUTH_POOL.get()
+            {
+                let active = sqlx::query_scalar::<_, Option<bool>>(
+                    "SELECT active FROM agency_members WHERE id = $1",
+                )
+                .bind(member_id)
+                .fetch_optional(pool)
+                .await;
+                match active {
+                    Ok(Some(Some(false))) | Ok(None) => {
+                        return app_error_response(AppError::non_retryable(
+                            "member_disabled",
+                            "account is deactivated or removed",
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::warn!(error = %e, "member active check failed; allowing request");
+                    }
+                }
+            }
             req.extensions_mut().insert(AuthCtx {
-                member_id: Uuid::parse_str(&claims.sub).unwrap_or_else(|_| Uuid::nil()),
+                member_id,
                 agency_id,
                 roles: claims.roles,
             });
@@ -125,10 +157,24 @@ pub async fn login(
     Json(body): Json<LoginBody>,
 ) -> Result<Json<Value>, Response> {
     let pool = state.pool().map_err(app_error_response)?;
+    let email_key = body.email.trim().to_lowercase();
+    // 限流: 连续失败超限后短锁, 挡在线爆破 (Argon2id 只防离线)
+    {
+        let rl = state.rate_limits.lock().unwrap();
+        if let Some((fails, until)) = rl.login_fails.get(&email_key)
+            && *fails >= crate::state::RateLimits::LOGIN_MAX_FAILS
+            && until > &std::time::Instant::now()
+        {
+            return Err(app_error_response(AppError::non_retryable(
+                "rate_limited",
+                "too many failed attempts; try again later",
+            )));
+        }
+    }
     let row = sqlx::query(
         "SELECT id, agency_id, role, password_hash FROM agency_members WHERE email = $1 AND (active IS NOT FALSE)",
     )
-    .bind(&body.email)
+    .bind(&email_key)
     .fetch_optional(pool)
     .await
     .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?
@@ -145,6 +191,22 @@ pub async fn login(
         })?,
         None => false,
     };
+    {
+        let mut rl = state.rate_limits.lock().unwrap();
+        if ok {
+            rl.login_fails.remove(&email_key);
+        } else {
+            let (fails, until) = rl
+                .login_fails
+                .entry(email_key.clone())
+                .or_insert((0, std::time::Instant::now()));
+            *fails += 1;
+            if *fails >= crate::state::RateLimits::LOGIN_MAX_FAILS {
+                *until = std::time::Instant::now()
+                    + std::time::Duration::from_secs(crate::state::RateLimits::LOGIN_LOCK_SECS);
+            }
+        }
+    }
     if !ok {
         return Err(app_error_response(AppError::non_retryable(
             "bad_credentials",

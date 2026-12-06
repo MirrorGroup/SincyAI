@@ -23,7 +23,7 @@ pub use interpreter::{
     Action, AdapterRuntime, ExecEvent, ExecStatus, Interpreter, ScreenSnapshot, StepOutcome,
     SystemOp,
 };
-pub use scanner::{extract_handle, scan, Affordance, Locator, NodeView, PlatformPatterns, ScanHit};
+pub use scanner::{Affordance, Locator, NodeView, PlatformPatterns, ScanHit, extract_handle, scan};
 pub use schema::{AdapterDefinition, AdapterError, FlowStep, ScreenDef};
 pub use sign::{SigningError, sign_definition, verify_definition};
 pub use version_range::{VersionRange, VersionRangeError};

@@ -97,25 +97,23 @@ pub async fn import_feed_list(
     })?;
     let apply = body.get("apply").and_then(|v| v.as_bool()).unwrap_or(false);
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .user_agent("SincyIntelBot/1.0 (+read-only public feed lists; contact: admin@sincy.dev)")
-        .build()
-        .map_err(|e| {
-            crate::api::app_error_response(sincy_common::AppError::retryable("http", e.to_string()))
-        })?;
-    let resp = client.get(url).send().await.map_err(|e| {
-        crate::api::app_error_response(sincy_common::AppError::retryable("http", e.to_string()))
-    })?;
-    let status = resp.status();
-    let text = resp.text().await.map_err(|e| {
-        crate::api::app_error_response(sincy_common::AppError::retryable("http", e.to_string()))
+    // SSRF 防线: 清单页 URL 必须是可公开访问的 http(s) 地址,
+    // 私网/回环/保留地址、userinfo、重定向到内网一律拒绝。
+    let (_final_url, status, body_bytes) = crate::net_guard::fetch_public(
+        url,
+        "SincyIntelBot/1.0 (+read-only public feed lists; contact: admin@sincy.dev)",
+        std::time::Duration::from_secs(15),
+    )
+    .await
+    .map_err(|e| {
+        crate::api::app_error_response(sincy_common::AppError::non_retryable("url_rejected", e))
     })?;
     if !status.is_success() {
         return Err(crate::api::app_error_response(
             sincy_common::AppError::retryable("http", format!("list page HTTP {status}")),
         ));
     }
+    let text = String::from_utf8_lossy(&body_bytes).to_string();
 
     let found = extract_feed_urls(&text);
     let mut added = 0usize;

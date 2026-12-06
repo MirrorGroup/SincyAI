@@ -42,20 +42,18 @@ impl HttpConnector {
         if self.manifest.descriptor.connector_type == "aggregator" {
             return Ok(vec![]);
         }
-        let resp = self
-            .client
-            .get(&src.url)
-            .send()
-            .await
-            .map_err(|e| ConnectorError::Http(e.to_string()))?;
-        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        // SSRF 防线: 注册的自定义 feed URL 同样先过公网校验 + 逐跳重定向检查
+        let (_final_url, status, body_bytes) = crate::net_guard::fetch_public(
+            &src.url,
+            "SincyIntel/0.1 (+https://sincy.dev; read-only public feeds)",
+            Duration::from_secs(30),
+        )
+        .await
+        .map_err(|e| ConnectorError::Http(format!("{} ({})", src.url, e)))?;
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             return Err(ConnectorError::RateLimited(src.url.clone()));
         }
-        let status = resp.status();
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| ConnectorError::Http(e.to_string()))?;
+        let body = String::from_utf8_lossy(&body_bytes).to_string();
         if !status.is_success() {
             return Err(ConnectorError::Http(format!("{} {}", status, src.url)));
         }

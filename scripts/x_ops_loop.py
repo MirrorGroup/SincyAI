@@ -1,7 +1,15 @@
 # -*- coding: utf-8 -*-
 """X 日运营编排器 (发帖 / 互关获客 / 留言回复 三条工作流, 带节奏控制与持久化)。
 
-运行:  PYTHONIOENCODING=utf-8 python3 scripts/x_ops_loop.py
+运行:  先 `source scripts/xops.env` (gitignored, 模板见 xops.env.example) 或设下方
+SINCY_* 环境变量, 再 PYTHONIOENCODING=utf-8 python3 scripts/x_ops_loop.py
+连接与凭据一律走环境变量, 禁止写进脚本:
+  SINCY_DB_URL            postgres://user:pass@127.0.0.1:15432/sincy_prod (经网关隧道)
+  SINCY_ADMIN_EMAIL / SINCY_ADMIN_PASSWORD   控制台登录账号
+  SINCY_API_BASE          http://127.0.0.1:18081/api/v1
+  SINCY_PSQL              psql 可执行文件路径
+  SINCY_ADB_SERIAL        adb 设备序列号 (可选, 默认空=单设备)
+  SINCY_AGENCY_ID / SINCY_BRAND_ID / SINCY_DEVICE_ID / SINCY_EMPLOYEE_ID / SINCY_X_ACCOUNT
 环境变量可调:
   POSTS_PER_DAY=25          每日发帖目标 (20-30)
   ACTIVE_START=8 ACTIVE_END=23   活跃时段 (本地小时)
@@ -26,16 +34,25 @@ ENV = dict(os.environ)
 ENV["MSYS_NO_PATHCONV"] = "1"
 ENV["PYTHONIOENCODING"] = "utf-8"
 
-DB = "postgres://sincy_app:SincyVps2026Prod@127.0.0.1:15432/sincy_prod"  # 经网关隧道到 VPS
-PSQL = ["D:/PostgreSQL/pgsql/bin/psql.exe", DB]
-ADB = ["D:/Android/Sdk/platform-tools/adb.exe", "-s", "eb5475e6"]
-BASE = "http://127.0.0.1:18081/api/v1"
+def _need(name, default=""):
+    v = os.environ.get(name, default)
+    if not v:
+        sys.exit(f"missing env {name} — see scripts/xops.env.example")
+    return v
 
-AGENCY = "0803c297-a529-4571-aa9e-0133f05117d6"
-BRAND = "40e7de67-33b0-436a-8f09-118e87efa24a"          # account_id 口径沿用 brand uuid
-DEVICE = "417ec804-3673-4b52-9ed3-30499efa9337"
-EMP = "1ddecd64-75d2-42dd-8b2d-2efcbf540af9"
-ACCOUNT = "xcontent2026"
+
+DB = _need("SINCY_DB_URL")                                   # 经网关隧道到 VPS
+PSQL = [_need("SINCY_PSQL", "psql"), DB]
+ADB = [_need("SINCY_ADB", "adb")] + (["-s", os.environ["SINCY_ADB_SERIAL"]] if os.environ.get("SINCY_ADB_SERIAL") else [])
+BASE = _need("SINCY_API_BASE")
+ADMIN_EMAIL = _need("SINCY_ADMIN_EMAIL")
+ADMIN_PASSWORD = _need("SINCY_ADMIN_PASSWORD")
+
+AGENCY = _need("SINCY_AGENCY_ID")
+BRAND = _need("SINCY_BRAND_ID")                               # account_id 口径沿用 brand uuid
+DEVICE = _need("SINCY_DEVICE_ID")
+EMP = _need("SINCY_EMPLOYEE_ID")
+ACCOUNT = _need("SINCY_X_ACCOUNT")
 
 POSTS_PER_DAY = int(os.environ.get("POSTS_PER_DAY", "25"))
 ACTIVE_START = int(os.environ.get("ACTIVE_START", "8"))
@@ -94,7 +111,7 @@ def q1(sql):
 def token():
     try:
         req = urllib.request.Request(BASE + "/auth/login", data=json.dumps(
-            {"email": "admin@sincy.dev", "password": "WcFHIZzR5onlGVosVwWs4Y0szXyNgYlJ"}).encode(),
+            {"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD}).encode(),
             headers={"Content-Type": "application/json"})
         tok = json.loads(urllib.request.urlopen(req, timeout=10).read())["token"]
         open("D:/tmp/bearer.txt", "w").write(tok)

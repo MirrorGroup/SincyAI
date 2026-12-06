@@ -245,6 +245,7 @@ async fn create_employee(
     axum::extract::Extension(auth): axum::extract::Extension<crate::auth::AuthCtx>,
     Json(body): Json<CreateEmployeeBody>,
 ) -> Result<Json<Value>, axum::response::Response> {
+    crate::api::require_manager(&auth)?;
     let pool = state.pool().map_err(app_error_response)?;
     // brand language becomes the employee's default output language (identity.language)
     let mut brand_language: Option<String> = None;
@@ -594,6 +595,7 @@ async fn delete_employee(
     axum::extract::Extension(auth): axum::extract::Extension<crate::auth::AuthCtx>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, axum::response::Response> {
+    crate::api::require_manager(&auth)?;
     let pool = state.pool().map_err(app_error_response)?;
     let row = sqlx::query("SELECT status FROM digital_employees WHERE id = $1 AND agency_id = $2")
         .bind(id)
@@ -639,6 +641,7 @@ async fn transition_employee(
     Path(id): Path<Uuid>,
     uri: axum::http::Uri,
 ) -> Result<Json<Value>, axum::response::Response> {
+    crate::api::require_manager(&auth)?;
     let pool = state.pool().map_err(app_error_response)?;
     let target = match uri.path().rsplit('/').next().unwrap_or("") {
         "start" => EmployeeStatus::Running,
@@ -665,7 +668,13 @@ async fn transition_employee(
                 "employee not found",
             ))
         })?;
-    let from = EmployeeStatus::parse(&row.get::<String, _>("status")).unwrap();
+    let raw_status = row.get::<String, _>("status");
+    let from = EmployeeStatus::parse(&raw_status).ok_or_else(|| {
+        app_error_response(sincy_common::AppError::non_retryable(
+            "bad_state",
+            format!("stored status unparsable: {raw_status}"),
+        ))
+    })?;
     let to = transition(from, target).map_err(|e| {
         app_error_response(sincy_common::AppError::non_retryable(
             "illegal_transition",

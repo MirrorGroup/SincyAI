@@ -240,8 +240,12 @@ mod jni {
                 let id_ok = id.is_some_and(|id| {
                     !nid.is_empty()
                         && (nid.eq_ignore_ascii_case(id)
-                            || nid.to_ascii_lowercase().ends_with(&format!("/{}", id.to_ascii_lowercase()))
-                            || nid.to_ascii_lowercase().ends_with(&format!(":{}", id.to_ascii_lowercase())))
+                            || nid
+                                .to_ascii_lowercase()
+                                .ends_with(&format!("/{}", id.to_ascii_lowercase()))
+                            || nid
+                                .to_ascii_lowercase()
+                                .ends_with(&format!(":{}", id.to_ascii_lowercase())))
                 });
                 let text_ok = text.is_some_and(|t| ntext == t || ndesc == t);
                 let any_ok = !any.is_empty() && any.iter().any(|t| hay.contains(t));
@@ -342,7 +346,10 @@ mod jni {
                 .unwrap_or(false)
         }
         fn fg_package(&self) -> String {
-            self.value()["foreground"].as_str().unwrap_or_default().to_string()
+            self.value()["foreground"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
         }
         fn image_base64(&self) -> Option<String> {
             self.value()["screenshot"].as_str().map(String::from)

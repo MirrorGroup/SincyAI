@@ -77,8 +77,16 @@ impl Default for PlatformPatterns {
             like_texts: vec!["赞".into(), "like".into()],
             reply_texts: vec!["回复".into(), "reply".into()],
             comment_texts: vec!["评论".into(), "comment".into()],
-            user_card_ids: vec!["usercell".into(), "user_profile".into(), "usercellcontainer".into()],
-            post_card_ids: vec!["cellinnerlayout".into(), "postdetail".into(), "tweet".into()],
+            user_card_ids: vec![
+                "usercell".into(),
+                "user_profile".into(),
+                "usercellcontainer".into(),
+            ],
+            post_card_ids: vec![
+                "cellinnerlayout".into(),
+                "postdetail".into(),
+                "tweet".into(),
+            ],
         }
     }
 }
@@ -108,15 +116,24 @@ pub fn extract_handle(text: &str) -> Option<String> {
     None
 }
 
-fn hit_affordance(node: &NodeView, want: &[Affordance], p: &PlatformPatterns) -> Option<Affordance> {
+fn hit_affordance(
+    node: &NodeView,
+    want: &[Affordance],
+    p: &PlatformPatterns,
+) -> Option<Affordance> {
     let hay = node.haystack();
     let clickable_ok = node.clickable || node.editable;
     for a in want {
         match a {
             Affordance::Follow => {
                 if clickable_ok
-                    && p.follow_texts.iter().any(|t| hay.contains(&t.to_lowercase()))
-                    && !p.followed_texts.iter().any(|t| hay.contains(&t.to_lowercase()))
+                    && p.follow_texts
+                        .iter()
+                        .any(|t| hay.contains(&t.to_lowercase()))
+                    && !p
+                        .followed_texts
+                        .iter()
+                        .any(|t| hay.contains(&t.to_lowercase()))
                 {
                     return Some(Affordance::Follow);
                 }
@@ -127,22 +144,36 @@ fn hit_affordance(node: &NodeView, want: &[Affordance], p: &PlatformPatterns) ->
                 }
             }
             Affordance::ReplyTarget => {
-                if clickable_ok && p.reply_texts.iter().any(|t| hay.contains(&t.to_lowercase())) {
+                if clickable_ok
+                    && p.reply_texts
+                        .iter()
+                        .any(|t| hay.contains(&t.to_lowercase()))
+                {
                     return Some(Affordance::ReplyTarget);
                 }
             }
             Affordance::CommentTarget => {
-                if clickable_ok && p.comment_texts.iter().any(|t| hay.contains(&t.to_lowercase())) {
+                if clickable_ok
+                    && p.comment_texts
+                        .iter()
+                        .any(|t| hay.contains(&t.to_lowercase()))
+                {
                     return Some(Affordance::CommentTarget);
                 }
             }
             Affordance::UserCard => {
-                if p.user_card_ids.iter().any(|t| hay.contains(&t.to_lowercase())) {
+                if p.user_card_ids
+                    .iter()
+                    .any(|t| hay.contains(&t.to_lowercase()))
+                {
                     return Some(Affordance::UserCard);
                 }
             }
             Affordance::PostCard => {
-                if p.post_card_ids.iter().any(|t| hay.contains(&t.to_lowercase())) {
+                if p.post_card_ids
+                    .iter()
+                    .any(|t| hay.contains(&t.to_lowercase()))
+                {
                     return Some(Affordance::PostCard);
                 }
             }
@@ -219,7 +250,12 @@ mod tests {
         let hits = scan(&nodes, &[Affordance::Follow], &PlatformPatterns::default());
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].affordance, Affordance::Follow);
-        assert_eq!(hits[0].locator, Locator::NodeId { id: "follow_btn".into() });
+        assert_eq!(
+            hits[0].locator,
+            Locator::NodeId {
+                id: "follow_btn".into()
+            }
+        );
         assert_eq!(hits[0].entity_handle, None); // 按钮自身不带 handle
     }
 
@@ -236,7 +272,11 @@ mod tests {
     #[test]
     fn user_card_extracts_handle_from_card_text() {
         let nodes = vec![node("UserCellContainer", "@someone · 1.2万粉丝", false)];
-        let hits = scan(&nodes, &[Affordance::UserCard], &PlatformPatterns::default());
+        let hits = scan(
+            &nodes,
+            &[Affordance::UserCard],
+            &PlatformPatterns::default(),
+        );
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].entity_handle.as_deref(), Some("someone"));
     }
@@ -246,15 +286,15 @@ mod tests {
         let mut n = node("", "Follow", true);
         n.bounds = (10, 20, 110, 60);
         let hits = scan(&[n], &[Affordance::Follow], &PlatformPatterns::default());
-        assert_eq!(
-            hits[0].locator,
-            Locator::Bounds { x: 60, y: 40 }
-        );
+        assert_eq!(hits[0].locator, Locator::Bounds { x: 60, y: 40 });
     }
 
     #[test]
     fn extract_handle_basic() {
-        assert_eq!(extract_handle("hi @OpenAI_2024!"), Some("OpenAI_2024".into()));
+        assert_eq!(
+            extract_handle("hi @OpenAI_2024!"),
+            Some("OpenAI_2024".into())
+        );
         assert_eq!(extract_handle("no handle"), None);
     }
 

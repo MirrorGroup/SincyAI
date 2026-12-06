@@ -4,7 +4,27 @@
 use sincy_config::AppConfig;
 use sincy_security::JwtIssuer;
 use sqlx::PgPool;
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+/// 内存限流桶 (重启即重置; 规模上量后换 Redis)。
+/// login: 按邮箱记连续失败次数; register: 全局限额防刷机构。
+#[derive(Default)]
+pub struct RateLimits {
+    /// email -> (consecutive_failures, blocked_until)
+    pub login_fails: HashMap<String, (u32, Instant)>,
+    /// /agencies 注册时间戳滑动窗口 (全局, 反爬注册滥用)
+    pub agency_signups: VecDeque<Instant>,
+}
+
+impl RateLimits {
+    /// 连续 10 次失败后锁 15 分钟。
+    pub const LOGIN_MAX_FAILS: u32 = 10;
+    pub const LOGIN_LOCK_SECS: u64 = 15 * 60;
+    /// 注册: 每小时最多 30 个新机构 (全局; 无可信 client IP, 隧道下 IP 恒为 loopback)。
+    pub const SIGNUP_MAX_PER_HOUR: usize = 30;
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -17,6 +37,7 @@ pub struct AppState {
     pub allow_mock_adapters: bool,
     /// Monthly model-cost budget in USD (FR-026); None = unlimited (dev only).
     pub monthly_budget_usd: Option<f64>,
+    pub rate_limits: Arc<Mutex<RateLimits>>,
 }
 
 impl AppState {
@@ -43,14 +64,20 @@ impl AppState {
             .and_then(|v| v.parse().ok());
         // middleware verifier (process-global)
         crate::auth::init_auth(secret.as_bytes(), ttl);
-        Self {
+        let st = Self {
             pool,
             env,
             jwt_secret: secret.as_bytes().to_vec(),
             jwt: Arc::new(JwtIssuer::new(secret.as_bytes(), ttl)),
             allow_mock_adapters: allow_mock,
             monthly_budget_usd: budget,
+            rate_limits: Arc::new(Mutex::new(RateLimits::default())),
+        };
+        // 成员停用即时生效: 中间件按请求复核 agency_members.active
+        if let Some(p) = &st.pool {
+            crate::auth::init_auth_pool(p.clone());
         }
+        st
     }
 
     pub fn from_config(pool: Option<PgPool>, cfg: &AppConfig) -> Self {
@@ -70,7 +97,7 @@ impl AppState {
         let allow_mock = cfg.security.allow_mock_adapters && !production_like;
         // middleware verifier (process-global)
         crate::auth::init_auth(secret.as_bytes(), cfg.security.jwt_ttl_minutes);
-        Self {
+        let state = Self {
             pool,
             env: cfg.env.clone(),
             jwt_secret: secret.as_bytes().to_vec(),
@@ -80,7 +107,12 @@ impl AppState {
             )),
             allow_mock_adapters: allow_mock,
             monthly_budget_usd: cfg.security.monthly_budget_usd,
+            rate_limits: Arc::new(Mutex::new(RateLimits::default())),
+        };
+        if let Some(p) = &state.pool {
+            crate::auth::init_auth_pool(p.clone());
         }
+        state
     }
 
     pub fn jwt_secret(&self) -> &[u8] {

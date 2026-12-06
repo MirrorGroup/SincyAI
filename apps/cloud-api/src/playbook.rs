@@ -134,14 +134,17 @@ async fn run_controller_for_account(pool: &sqlx::PgPool, acct: &AccountRow) {
                 .unwrap_or(0);
             (nanos % 1000) as f64 / 1000.0
         });
-        scored.push((score, json!({
-            "playbook_id": pid,
-            "scope": pb.get::<String, _>("scope"),
-            "goal": pb.get::<String, _>("goal"),
-            "success_metric": pb.get::<String, _>("success_metric"),
-            "recipe": pb.get::<Value, _>("recipe"),
-            "caps": pb.get::<Value, _>("caps"),
-        })));
+        scored.push((
+            score,
+            json!({
+                "playbook_id": pid,
+                "scope": pb.get::<String, _>("scope"),
+                "goal": pb.get::<String, _>("goal"),
+                "success_metric": pb.get::<String, _>("success_metric"),
+                "recipe": pb.get::<Value, _>("recipe"),
+                "caps": pb.get::<Value, _>("caps"),
+            }),
+        ));
     }
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
@@ -151,10 +154,7 @@ async fn run_controller_for_account(pool: &sqlx::PgPool, acct: &AccountRow) {
         if pid == "community_reply" {
             continue;
         }
-        let budget = pb["caps"]["max_per_tick"]
-            .as_i64()
-            .unwrap_or(5)
-            .max(1) as usize;
+        let budget = pb["caps"]["max_per_tick"].as_i64().unwrap_or(5).max(1) as usize;
         let done = run_playbook(pool, acct, &pb, budget).await;
         if done > 0 {
             tracing::info!(employee = %acct.employee_id, playbook = %pid, done, "controller ran playbook");
@@ -170,9 +170,7 @@ async fn run_playbook(pool: &sqlx::PgPool, acct: &AccountRow, pb: &Value, budget
     match pid {
         "read_metrics" => run_read_metrics(pool, acct, pb).await.min(budget),
         "publish" => run_publish(pool, acct, pb, budget).await,
-        "follow_niche" | "x.mutual_follow_threads" => {
-            run_follow_like(pool, acct, pb, budget).await
-        }
+        "follow_niche" | "x.mutual_follow_threads" => run_follow_like(pool, acct, pb, budget).await,
         _ => {
             // 通用 recipe 驱动兜底: 按 composite 里声明的原语逐个派发 (适配器齐的才执行)
             run_generic_recipe(pool, acct, pb, recipe, budget).await
@@ -193,12 +191,25 @@ async fn run_read_metrics(pool: &sqlx::PgPool, acct: &AccountRow, pb: &Value) ->
         pb["playbook_id"], acct.platform, acct.account_id, hour_bucket
     );
     let ok = dispatch_device_task(
-        pool, acct, "read_followers", &adapter_id, json!({}), &idem, None,
+        pool,
+        acct,
+        "read_followers",
+        &adapter_id,
+        json!({}),
+        &idem,
+        None,
     )
     .await;
     if ok {
         let _ = record_ledger(
-            pool, acct, pb, "read_followers", Some(&acct.account_id), None, None, "done",
+            pool,
+            acct,
+            pb,
+            "read_followers",
+            Some(&acct.account_id),
+            None,
+            None,
+            "done",
         )
         .await;
         1
@@ -208,7 +219,12 @@ async fn run_read_metrics(pool: &sqlx::PgPool, acct: &AccountRow, pb: &Value) ->
 }
 
 /// follow 类 playbook: 从情报实体里发现候选作者 (focus 过滤 + ledger 去重), 派发 <platform>.follow。
-async fn run_follow_like(pool: &sqlx::PgPool, acct: &AccountRow, pb: &Value, budget: usize) -> usize {
+async fn run_follow_like(
+    pool: &sqlx::PgPool,
+    acct: &AccountRow,
+    pb: &Value,
+    budget: usize,
+) -> usize {
     let pid = pb["playbook_id"].as_str().unwrap_or("");
     // discover: 优先 <platform>.search 适配器 (x.mutual_follow_threads 的 #互关 搜索);
     // 当前无独立 search 适配器时, 落回情报实体里的社交账号 (pulse 产出), 口径与 follow_niche 一致。
@@ -243,7 +259,9 @@ async fn run_follow_like(pool: &sqlx::PgPool, acct: &AccountRow, pb: &Value, bud
         if done >= budget {
             break;
         }
-        let raw_handle: Option<String> = c.get::<Option<String>, _>("handle").filter(|h| !h.is_empty());
+        let raw_handle: Option<String> = c
+            .get::<Option<String>, _>("handle")
+            .filter(|h| !h.is_empty());
         let url: String = c.get::<Option<String>, _>("url").unwrap_or_default();
         let handle: String = match raw_handle {
             Some(h) => h.trim_start_matches('@').to_string(),
@@ -269,13 +287,20 @@ async fn run_follow_like(pool: &sqlx::PgPool, acct: &AccountRow, pb: &Value, bud
                 .get::<Option<Value>, _>("industry_tags")
                 .map(|v| {
                     v.as_array()
-                        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str().map(String::from))
+                                .collect()
+                        })
                         .unwrap_or_default()
                 })
                 .unwrap_or_default();
             let name = c.get::<Option<String>, _>("name").unwrap_or_default();
             let payload = c.get::<Option<Value>, _>("payload").unwrap_or(json!({}));
-            let text = format!("{name} {}", payload.get("bio").and_then(|v| v.as_str()).unwrap_or(""));
+            let text = format!(
+                "{name} {}",
+                payload.get("bio").and_then(|v| v.as_str()).unwrap_or("")
+            );
             if f.excluded_hit(&text) {
                 continue;
             }
@@ -322,17 +347,24 @@ async fn run_follow_like(pool: &sqlx::PgPool, acct: &AccountRow, pb: &Value, bud
             _ => {}
         }
         let hour_bucket = chrono::Utc::now().format("%Y%m%d%H").to_string();
-        let idem = format!("pb-{pid}-follow-{}-{}-{}", acct.account_id, handle, hour_bucket);
+        let idem = format!(
+            "pb-{pid}-follow-{}-{}-{}",
+            acct.account_id, handle, hour_bucket
+        );
         let ctx = json!({"target_handle": handle});
-        let ok = dispatch_device_task(
-            pool, acct, "follow", &adapter_id, ctx, &idem, None,
-        )
-        .await;
+        let ok = dispatch_device_task(pool, acct, "follow", &adapter_id, ctx, &idem, None).await;
         if !ok {
             continue;
         }
         if record_ledger(
-            pool, acct, pb, "follow", Some(&handle), None, None, "pending_followback",
+            pool,
+            acct,
+            pb,
+            "follow",
+            Some(&handle),
+            None,
+            None,
+            "pending_followback",
         )
         .await
         .is_some()
@@ -404,7 +436,10 @@ async fn run_publish(pool: &sqlx::PgPool, acct: &AccountRow, pb: &Value, budget:
             _ => {}
         }
         let hour_bucket = chrono::Utc::now().format("%Y%m%d%H").to_string();
-        let idem = format!("pb-{pid}-post-{}-{}-{}", acct.account_id, target_ref, hour_bucket);
+        let idem = format!(
+            "pb-{pid}-post-{}-{}-{}",
+            acct.account_id, target_ref, hour_bucket
+        );
         let ok = dispatch_device_task(
             pool,
             acct,
@@ -417,7 +452,14 @@ async fn run_publish(pool: &sqlx::PgPool, acct: &AccountRow, pb: &Value, budget:
         .await;
         if ok
             && record_ledger(
-                pool, acct, pb, "post", None, Some(&target_ref), None, "pending_outcome",
+                pool,
+                acct,
+                pb,
+                "post",
+                None,
+                Some(&target_ref),
+                None,
+                "pending_outcome",
             )
             .await
             .is_some()
@@ -437,7 +479,10 @@ async fn run_generic_recipe(
     budget: usize,
 ) -> usize {
     let pid = pb["playbook_id"].as_str().unwrap_or("");
-    let composite = recipe["per_item"]["composite"].as_array().cloned().unwrap_or_default();
+    let composite = recipe["per_item"]["composite"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     let mut done = 0usize;
     for prim in composite {
         if done >= budget {
@@ -467,9 +512,18 @@ async fn run_generic_recipe(
         let hour_bucket = chrono::Utc::now().format("%Y%m%d%H").to_string();
         let idem = format!("pb-{pid}-{prim}-{}-{}", acct.account_id, hour_bucket);
         if dispatch_device_task(pool, acct, prim, &adapter_id, json!({}), &idem, None).await {
-            if record_ledger(pool, acct, pb, prim, Some(&acct.account_id), None, None, "pending_outcome")
-                .await
-                .is_some()
+            if record_ledger(
+                pool,
+                acct,
+                pb,
+                prim,
+                Some(&acct.account_id),
+                None,
+                None,
+                "pending_outcome",
+            )
+            .await
+            .is_some()
             {
                 done += 1;
             }
@@ -517,9 +571,15 @@ async fn outcome_check_pass(pool: &sqlx::PgPool) {
                 // (account_metric_samples), 明确标注 heuristic, 不伪造精确值。
                 let delta = follower_delta(pool, &platform, &account_id).await;
                 let (st, extra) = if delta > 0 {
-                    ("followed_back".to_string(), json!({"followers_delta": delta}))
+                    (
+                        "followed_back".to_string(),
+                        json!({"followers_delta": delta}),
+                    )
                 } else {
-                    ("no_followback".to_string(), json!({"followers_delta": delta}))
+                    (
+                        "no_followback".to_string(),
+                        json!({"followers_delta": delta}),
+                    )
                 };
                 (
                     st,
@@ -528,7 +588,10 @@ async fn outcome_check_pass(pool: &sqlx::PgPool) {
             }
             "post" => {
                 // 任务终态以 device_tasks 为准 (measurement drain 持续回写 engagement 指标)
-                ("posted".to_string(), json!({"task_id": task_id, "note": "engagement via cycle_measurements drain"}))
+                (
+                    "posted".to_string(),
+                    json!({"task_id": task_id, "note": "engagement via cycle_measurements drain"}),
+                )
             }
             _ => ("checked_no_signal".to_string(), json!({})),
         };
@@ -847,6 +910,7 @@ async fn update_playbook(
     Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, axum::response::Response> {
+    crate::api::require_manager(&auth)?;
     let pool = state.pool().map_err(crate::api::app_error_response)?;
     let enabled = body.get("enabled").and_then(|v| v.as_bool());
     let caps = body.get("caps").cloned();
@@ -868,7 +932,9 @@ async fn update_playbook(
     .map_err(err)?;
     let _ = auth;
     match r {
-        Some(row) => Ok(Json(json!({"updated": row.get::<String, _>("playbook_id")}))),
+        Some(row) => Ok(Json(
+            json!({"updated": row.get::<String, _>("playbook_id")}),
+        )),
         None => Ok(Json(json!({"error": "not_found"}))),
     }
 }
@@ -880,6 +946,7 @@ async fn run_playbook_now(
     Path(id): Path<String>,
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<Value>, axum::response::Response> {
+    crate::api::require_manager(&auth)?;
     let pool = state.pool().map_err(crate::api::app_error_response)?;
     let agency = *auth.agency_id.as_uuid();
     let Some(emp_str) = q.get("employee_id") else {
@@ -908,11 +975,13 @@ async fn run_playbook_now(
         platform: r.get("platform"),
         account_id: r.get("account_id"),
     };
-    let pb = sqlx::query("SELECT playbook_id, recipe, caps FROM playbooks WHERE playbook_id = $1 AND enabled = true")
-        .bind(&id)
-        .fetch_optional(pool)
-        .await
-        .map_err(err)?;
+    let pb = sqlx::query(
+        "SELECT playbook_id, recipe, caps FROM playbooks WHERE playbook_id = $1 AND enabled = true",
+    )
+    .bind(&id)
+    .fetch_optional(pool)
+    .await
+    .map_err(err)?;
     let Some(pb) = pb else {
         return Ok(Json(json!({"error": "playbook not found or disabled"})));
     };

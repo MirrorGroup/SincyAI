@@ -47,3 +47,8 @@ android/key.properties
 # build artifacts
 *.rlib
 *.rlib.*
+
+# Python caches / local env
+__pycache__/
+*.pyc
+scripts/xops.env

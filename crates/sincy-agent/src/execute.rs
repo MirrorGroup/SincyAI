@@ -584,10 +584,8 @@ fn run_agentic_loop(
                     }
                     // launch_app 不改变 prev_describe 时, 连续相同决策的死循环检测会被
                     // 屏幕"看似变化"糊弄过去; 这里强制对齐, 并在重复 launch_app 时提醒 LLM
-                    let launch_repeats = history
-                        .iter()
-                        .filter(|h| h.contains("launch_app"))
-                        .count();
+                    let launch_repeats =
+                        history.iter().filter(|h| h.contains("launch_app")).count();
                     if launch_repeats >= 2 {
                         history.push(format!(
                             "step {step}: launch_app 已执行 {launch_repeats} 次但屏幕仍不是目标 app — 可能 app 已在前台或后台启动受限。不要再 launch_app, 改用 tap_element 点屏幕上可见的目标, 或先 back 回主界面"
@@ -875,9 +873,7 @@ impl PlatformIo for ScriptedIo {
     }
     fn perform(&mut self, step: &FlowStep) -> Result<(), String> {
         self.performed.push(format!("{:?}", step.action));
-        self.perform_results
-            .pop_front()
-            .unwrap_or_else(|| Ok(()))
+        self.perform_results.pop_front().unwrap_or_else(|| Ok(()))
     }
 }
 
@@ -897,12 +893,7 @@ mod tests {
 
     fn screens() -> Vec<MockSnapshot> {
         // v6 真机核验 flow: home(tap_at FAB) -> composer x3 -> tap_at post(side_effect) -> home(verify)
-        let home = || {
-            MockSnapshot::new(
-                vec!["scaffold_home_tabbed".into()],
-                vec!["Home".into()],
-            )
-        };
+        let home = || MockSnapshot::new(vec!["action_bar_root".into()], vec!["Home".into()]);
         let composer = || {
             MockSnapshot::new(
                 vec!["ComposerRoot".into()],
@@ -954,33 +945,35 @@ params:
         .into();
         io.perform_results = vec![Err("gesture rejected".into())].into();
         let ctx = serde_json::json!({"goal": "test", "app_package": "com.twitter.android"});
-        let ex = execute_signed_adapter_ctx(&yaml, &sig, KEY, "12.0", &mut io, 0, Some(ctx)).unwrap();
+        let ex =
+            execute_signed_adapter_ctx(&yaml, &sig, KEY, "12.0", &mut io, 0, Some(ctx)).unwrap();
         assert_eq!(ex.outcome, TaskOutcome::Success);
-        assert!(io
-            .performed
-            .iter()
-            .any(|p| p.contains("TapAt")));
+        assert!(io.performed.iter().any(|p| p.contains("TapAt")));
     }
 
     #[test]
     fn agentic_challenge_scan_scoped_to_target_app() {
         // 前台不是目标 app 时, 屏幕上出现"人机验证"标签不应误判为挑战屏
         let (yaml, sig) = agentic_signed();
-        let mut io = ScriptedIo::new(vec![MockSnapshot::new(vec![], vec!["人机验证".into()])
-            .with_fg("com.android.settings")]);
+        let mut io = ScriptedIo::new(vec![
+            MockSnapshot::new(vec![], vec!["人机验证".into()]).with_fg("com.android.settings"),
+        ]);
         io.llm_script = vec![Ok(serde_json::json!({"action":"done"}))].into();
         let ctx = serde_json::json!({"goal": "test", "app_package": "com.twitter.android"});
-        let ex = execute_signed_adapter_ctx(&yaml, &sig, KEY, "12.0", &mut io, 0, Some(ctx)).unwrap();
+        let ex =
+            execute_signed_adapter_ctx(&yaml, &sig, KEY, "12.0", &mut io, 0, Some(ctx)).unwrap();
         assert_eq!(ex.outcome, TaskOutcome::Success);
     }
 
     #[test]
     fn agentic_challenge_in_target_app_parks_for_human() {
         let (yaml, sig) = agentic_signed();
-        let mut io = ScriptedIo::new(vec![MockSnapshot::new(vec![], vec!["人机验证".into()])
-            .with_fg("com.twitter.android")]);
+        let mut io = ScriptedIo::new(vec![
+            MockSnapshot::new(vec![], vec!["人机验证".into()]).with_fg("com.twitter.android"),
+        ]);
         let ctx = serde_json::json!({"goal": "test", "app_package": "com.twitter.android"});
-        let ex = execute_signed_adapter_ctx(&yaml, &sig, KEY, "12.0", &mut io, 0, Some(ctx)).unwrap();
+        let ex =
+            execute_signed_adapter_ctx(&yaml, &sig, KEY, "12.0", &mut io, 0, Some(ctx)).unwrap();
         assert!(matches!(ex.outcome, TaskOutcome::WaitingUser(_)));
     }
 
@@ -1021,7 +1014,7 @@ params:
         let (_, sig) = signed();
         let mut screens = screens();
         // third snapshot (before Post tap) is a challenge instead
-        screens[2] = MockSnapshot::new(vec![], vec!["Verify you are human".into()]);
+        screens[2] = MockSnapshot::new(vec!["Bouncer".into()], vec!["Verify you are human".into()]);
         let mut io = ScriptedIo::new(screens);
         let ex = execute_signed_adapter(YAML, &sig, KEY, "10.5.0", &mut io, 0).unwrap();
         assert!(matches!(ex.outcome, TaskOutcome::WaitingUser(_)));

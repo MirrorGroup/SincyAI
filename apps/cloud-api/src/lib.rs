@@ -16,6 +16,7 @@ pub mod intel_collector;
 pub mod interaction;
 pub mod kpi;
 pub mod metrics;
+pub mod net_guard;
 pub mod pipeline;
 pub mod playbook;
 pub mod pulse;

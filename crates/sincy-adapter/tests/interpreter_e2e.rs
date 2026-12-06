@@ -154,7 +154,11 @@ fn unknown_screens_exhaust_safe_recovery_then_drift_blocks() {
         io.performed
     );
     assert!(
-        io.performed[1..].iter().filter(|a| a.contains("Back")).count() == 20,
+        io.performed[1..]
+            .iter()
+            .filter(|a| a.contains("Back"))
+            .count()
+            == 20,
         "expected 20 safe recoveries, got {:?}",
         io.performed
     );
@@ -282,12 +286,7 @@ fn x_publish_post_flow_executes_on_scripted_screens() {
     let yaml = include_str!("../../../adapters/x.publish_post.yaml");
     let def = AdapterDefinition::from_yaml(yaml).unwrap();
     // v6 真机核验 flow: home(tap_at FAB) -> composer x3 -> tap_at post(side_effect) -> home(verify)
-    let home = || {
-        MockSnapshot::new(
-            vec!["scaffold_home_tabbed".into()],
-            vec!["Home".into()],
-        )
-    };
+    let home = || MockSnapshot::new(vec!["action_bar_root".into()], vec!["Home".into()]);
     let composer = || {
         MockSnapshot::new(
             vec!["ComposerRoot".into()],
