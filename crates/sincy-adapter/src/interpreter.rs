@@ -282,10 +282,12 @@ pub enum ExecStatus {
 /// 只能纯等待重试。
 fn perception_broken(snap: &dyn ScreenSnapshot) -> bool {
     let nodes = snap.nodes();
-    // 只在"有内容但只剩 systemui/android 窗口"时判定 — 这是真机上唯一观测到的
-    // 故障签名。空 nodes 保持旧的 UNKNOWN 路径 (mock 快照普遍不带 nodes)。
     if nodes.is_empty() {
-        return false;
+        // 真机空快照 (a11y 完全没读到窗口): describe 形如
+        // "screen 1080x2400 ids=[] texts=[] nodes=[]" — 同样按感知故障处理。
+        // MockSnapshot.describe 是 "ids=[..] texts=[..]", 不含 "nodes=" 段, 不误伤。
+        let d = snap.describe();
+        return d.contains("nodes=[]") && d.contains("ids=[]") && d.contains("texts=[]");
     }
     let mut any_id = false;
     for n in &nodes {
