@@ -280,14 +280,41 @@ pub enum ExecStatus {
 /// 这不是"屏幕未知", 是传感器读不到 App 窗口 — 绝不能按 UNKNOWN 处理
 /// (那会在耗尽 recovery 后盲点 BACK, side_effect 之后按返回键是真实输入),
 /// 只能纯等待重试。
+/// 从 describe() 的 "ids=[a,b,c]" 段提取 id 列表 (真机 JsonSnapshot 序列化格式)。
+fn describe_ids(snap: &dyn ScreenSnapshot) -> Vec<String> {
+    let d = snap.describe();
+    let Some(start) = d.find("ids=[") else {
+        return Vec::new();
+    };
+    let rest = &d[start + 5..];
+    let Some(end) = rest.find(']') else {
+        return Vec::new();
+    };
+    rest[..end]
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 fn perception_broken(snap: &dyn ScreenSnapshot) -> bool {
     let nodes = snap.nodes();
     if nodes.is_empty() {
-        // 真机空快照 (a11y 完全没读到窗口): describe 形如
-        // "screen 1080x2400 ids=[] texts=[] nodes=[]" — 同样按感知故障处理。
+        // nodes 明细为空时降级看 ids 段:
+        //  - ids 全空: a11y 完全没读到窗口 (screen WxH ids=[] texts=[] nodes=[])
+        //  - ids 只剩 systemui/android: 窗口树陈旧, App 内容缺席
         // MockSnapshot.describe 是 "ids=[..] texts=[..]", 不含 "nodes=" 段, 不误伤。
         let d = snap.describe();
-        return d.contains("nodes=[]") && d.contains("ids=[]") && d.contains("texts=[]");
+        if !d.contains("nodes=") {
+            return false;
+        }
+        let ids = describe_ids(snap);
+        if ids.is_empty() {
+            return d.contains("texts=[]");
+        }
+        return ids
+            .iter()
+            .all(|i| i.starts_with("com.android.systemui") || i.starts_with("android:"));
     }
     let mut any_id = false;
     for n in &nodes {
