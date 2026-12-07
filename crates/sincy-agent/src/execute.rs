@@ -893,7 +893,7 @@ mod tests {
 
     fn screens() -> Vec<MockSnapshot> {
         // v6 真机核验 flow: home(tap_at FAB) -> composer x3 -> tap_at post(side_effect) -> home(verify)
-        let home = || MockSnapshot::new(vec!["action_bar_root".into(), "home_navigation_bar_title".into()], vec!["Home".into()]);
+        let home = || MockSnapshot::new(vec!["action_bar_root".into(), "scaffold_home_tabbed".into()], vec!["Home".into()]);
         let composer = || {
             MockSnapshot::new(
                 vec!["ComposerRoot".into()],

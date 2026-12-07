@@ -74,6 +74,7 @@ export interface Me {
   id: string;
   name: string;
   plan: string;
+  timezone: string;
   role: string;
   member_id: string;
 }
@@ -643,6 +644,8 @@ export const api = {
       body: JSON.stringify({ name, owner_email: ownerEmail, owner_password: ownerPassword }),
     }),
   me: () => req<Me>("/agencies/me"),
+  updateAgency: (body: { timezone?: string }) =>
+    req<{ ok: boolean }>("/agencies/me", { method: "PATCH", body: JSON.stringify(body) }),
   listTasks: () => req<{ items: TaskItem[] }>("/tasks"),
   retryTask: (id: string) =>
     req<{ task_id: string; state: string; attempt: number }>(`/tasks/${id}/retry`, { method: "POST" }),

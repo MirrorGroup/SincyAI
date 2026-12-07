@@ -216,12 +216,7 @@ async fn x_post_flows_through_device_agent_to_completed() {
         signing_key: DEV_SIGNING_KEY.to_vec(),
     };
     // v6 真机核验 flow: home(tap_at FAB) -> composer x3 -> tap_at post(side_effect) -> home(verify)
-    let home = || {
-        MockSnapshot::new(
-            vec!["home_navigation_bar_title".into()],
-            vec!["Home".into()],
-        )
-    };
+    let home = || MockSnapshot::new(vec!["scaffold_home_tabbed".into()], vec!["Home".into()]);
     let composer = || {
         MockSnapshot::new(
             vec!["ComposerRoot".into()],

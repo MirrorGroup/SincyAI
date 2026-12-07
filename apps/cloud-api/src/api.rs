@@ -48,7 +48,7 @@ pub fn routes() -> Router<AppState> {
         .route("/agent/connect", get(crate::gateway::agent_connect))
         .route("/agent/tasks/{id}", get(get_agent_task))
         .route("/agencies", post(create_agency))
-        .route("/agencies/me", get(get_my_agency))
+        .route("/agencies/me", get(get_my_agency).patch(update_my_agency))
         .route(
             "/agencies/me/members",
             get(list_members).post(create_member),
@@ -1262,21 +1262,66 @@ async fn get_my_agency(
     axum::extract::Extension(auth): axum::extract::Extension<crate::auth::AuthCtx>,
 ) -> Result<Json<Value>, Response> {
     let pool = state.pool().map_err(app_error_response)?;
-    let row = sqlx::query("SELECT id, name, plan, created_at FROM agencies WHERE id = $1")
-        .bind(auth.agency_id.as_uuid())
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?
-        .ok_or_else(|| {
-            app_error_response(AppError::non_retryable("not_found", "agency not found"))
-        })?;
+    let row =
+        sqlx::query("SELECT id, name, plan, timezone, created_at FROM agencies WHERE id = $1")
+            .bind(auth.agency_id.as_uuid())
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?
+            .ok_or_else(|| {
+                app_error_response(AppError::non_retryable("not_found", "agency not found"))
+            })?;
     Ok(Json(json!({
         "id": row.get::<Uuid, _>("id"),
         "name": row.get::<String, _>("name"),
         "plan": row.get::<String, _>("plan"),
+        "timezone": row.get::<String, _>("timezone"),
         "role": auth.roles.first().cloned().unwrap_or_default(),
         "member_id": auth.member_id,
     })))
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateAgencyBody {
+    timezone: Option<String>,
+}
+
+/// PATCH /agencies/me — 租户级设置 (当前仅时区, 影响调度活跃时段/每日计数)。
+/// IANA 名称对 pg_timezone_names 校验, manager+ 可改。
+async fn update_my_agency(
+    State(state): State<AppState>,
+    axum::extract::Extension(auth): axum::extract::Extension<crate::auth::AuthCtx>,
+    Json(body): Json<UpdateAgencyBody>,
+) -> Result<Json<Value>, Response> {
+    require_manager(&auth)?;
+    let pool = state.pool().map_err(app_error_response)?;
+    if let Some(tz) = body.timezone.as_deref().map(str::trim) {
+        if tz.is_empty() || tz.len() > 64 {
+            return Err(app_error_response(AppError::non_retryable(
+                "bad_request",
+                "invalid timezone",
+            )));
+        }
+        let valid: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_timezone_names WHERE name = $1)")
+                .bind(tz)
+                .fetch_one(pool)
+                .await
+                .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
+        if !valid {
+            return Err(app_error_response(AppError::non_retryable(
+                "bad_timezone",
+                "unknown IANA timezone name",
+            )));
+        }
+        sqlx::query("UPDATE agencies SET timezone = $1 WHERE id = $2")
+            .bind(tz)
+            .bind(auth.agency_id.as_uuid())
+            .execute(pool)
+            .await
+            .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
+    }
+    Ok(Json(json!({ "ok": true })))
 }
 
 // ---------- 租户成员管理 (Tenant Workspace 团队页的后端) ----------

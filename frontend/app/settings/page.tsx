@@ -8,6 +8,7 @@ import { api, getToken, type ReviewRule } from "@/lib/api";
 export default function SettingsPage() {
   const [rules, setRules] = useState<ReviewRule[]>([]);
   const [drafts, setDrafts] = useState<Record<string, { weighted_limit: string; on_over_limit: string; note: string }>>({});
+  const [tz, setTz] = useState<string>("Asia/Shanghai");
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -15,8 +16,9 @@ export default function SettingsPage() {
   const load = useCallback(async () => {
     if (!getToken()) return;
     try {
-      const r = await api.listReviewRules();
+      const [r, me] = await Promise.all([api.listReviewRules(), api.me()]);
       setRules(r.items);
+      if (me.timezone) setTz(me.timezone);
       const d: Record<string, { weighted_limit: string; on_over_limit: string; note: string }> = {};
       for (const it of r.items) d[it.platform] = { weighted_limit: String(it.weighted_limit), on_over_limit: it.on_over_limit, note: it.note };
       setDrafts(d);
@@ -28,6 +30,26 @@ export default function SettingsPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  async function saveTz() {
+    setBusy(true);
+    setError(null);
+    setMsg(null);
+    try {
+      await api.updateAgency({ timezone: tz });
+      setMsg(`已保存时区 ${tz}`);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const tzOptions: string[] = typeof Intl !== "undefined" && (Intl as any).supportedValuesOf
+    ? (Intl as any).supportedValuesOf("timeZone")
+    : ["UTC", "Asia/Shanghai", "Asia/Tokyo", "Asia/Singapore", "Europe/London", "Europe/Berlin",
+       "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles",
+       "America/Sao_Paulo", "Australia/Sydney"];
 
   async function save(platform: string) {
     setBusy(true);
@@ -57,6 +79,20 @@ export default function SettingsPage() {
       </p>
       {error && <p style={{ color: "var(--danger)" }}>{error}</p>}
       {msg && <p style={{ color: "var(--accent)" }}>{msg}</p>}
+
+      <section className="panel">
+        <h2>机构时区</h2>
+        <p className="muted">
+          调度与每日计数都按机构时区运行 (活跃时段、突发节奏、日界重置)。全球团队各自设置自己的时区。
+        </p>
+        <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+          <select value={tz} onChange={(e) => setTz(e.target.value)} style={{ minWidth: 260 }}>
+            {tzOptions.includes(tz) ? null : <option value={tz}>{tz}</option>}
+            {tzOptions.map((z) => <option key={z} value={z}>{z}</option>)}
+          </select>
+          <button disabled={busy} onClick={saveTz}>保存</button>
+        </div>
+      </section>
 
       <section className="panel">
         <h2>平台审核门</h2>

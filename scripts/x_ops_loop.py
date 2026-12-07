@@ -12,7 +12,7 @@ SINCY_* 环境变量, 再 PYTHONIOENCODING=utf-8 python3 scripts/x_ops_loop.py
   SINCY_AGENCY_ID / SINCY_BRAND_ID / SINCY_DEVICE_ID / SINCY_EMPLOYEE_ID / SINCY_X_ACCOUNT
 环境变量可调:
   POSTS_PER_DAY=25          每日发帖目标 (20-30)
-  ACTIVE_START=8 ACTIVE_END=23   活跃时段 (本地小时)
+  ACTIVE_START=8 ACTIVE_END=23   活跃时段 (中国时区小时)
   FOLLOW_GOAL=300           累计互关目标
   FOLLOW_DAILY_CAP=75       每日关注上限 (保守节奏, 远低于平台 400/日硬限)
   FOLLOW_GAP_MIN=360 FOLLOW_GAP_MAX=840   关注间隔随机范围 (秒)
@@ -28,7 +28,8 @@ SINCY_* 环境变量, 再 PYTHONIOENCODING=utf-8 python3 scripts/x_ops_loop.py
 x.mutual_reply v19 / x.reply_mention v1 / x.read_mentions v1), 与云端执行路由一致。
 """
 import json, os, random, re, subprocess, sys, time, urllib.request, uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 ENV = dict(os.environ)
 ENV["MSYS_NO_PATHCONV"] = "1"
@@ -66,29 +67,65 @@ BURST_MAX = int(os.environ.get("BURST_MAX", "5"))
 BURST_REST = (int(os.environ.get("BURST_REST_MIN", "8")), int(os.environ.get("BURST_REST_MAX", "25")))
 MENTION_GAP = (int(os.environ.get("MENTION_GAP_MIN", "5400")), int(os.environ.get("MENTION_GAP_MAX", "9000")))
 REPLY_COOLDOWN_H = int(os.environ.get("REPLY_COOLDOWN_H", "12"))
-# 时间线互动: 回复首页时间线里的帖子 (正常回复, 不带话题标签)
-TL_REPLY_CAP = int(os.environ.get("TL_REPLY_CAP", "15"))          # 每日上限
-TL_ROUND = (int(os.environ.get("TL_ROUND_MIN", "40")), int(os.environ.get("TL_ROUND_MAX", "120")))  # 每轮间隔分钟
-TL_PER_ROUND = (int(os.environ.get("TL_PER_ROUND_MIN", "1")), int(os.environ.get("TL_PER_ROUND_MAX", "3")))
+# 回帖策略 (VPN 营销): 种子期搜索 VPN 回满 VPN_SEED_COUNT 帖后转时间线模式 (主回 VPN 相关帖)
+VPN_SEED_COUNT = int(os.environ.get("VPN_SEED_COUNT", "15"))
+VPN_QUERY = os.environ.get("VPN_QUERY", "VPN")
+# 回帖活跃时段 8:00-24:00 (本地=中国时区); 节奏完全随机: 工作窗 15-60min / 休息 5-30min / 波内 45-150s
+REPLY_HOURS = (int(os.environ.get("REPLY_START", "8")), int(os.environ.get("REPLY_END", "24")))
+REPLY_WORK = (int(os.environ.get("REPLY_WORK_MIN", "15")), int(os.environ.get("REPLY_WORK_MAX", "60")))
+REPLY_REST = (int(os.environ.get("REPLY_REST_MIN", "5")), int(os.environ.get("REPLY_REST_MAX", "30")))
+REPLY_GAP = (int(os.environ.get("REPLY_GAP_MIN", "45")), int(os.environ.get("REPLY_GAP_MAX", "150")))
+VPN_RE = re.compile(r"(vpn|加速器?|梯子|翻墙|科学上网|节点|机场|分流|网速|延迟|丢包|解锁|流媒体|奈飞|netflix|youtube|油管|外网|代理|proxy|chatgpt|claude)", re.I)
 
 QUERIES = ["%23%E4%BA%92%E5%85%B3", "%23%E4%BA%92%E7%B2%89", "%23%E4%BA%92fo",
            "%23%E4%BA%A4%E5%8F%8B", "%23%E6%96%B0%E4%BA%BA%E6%B1%82%E5%85%B3%E6%AC%A2",
            "%23%E8%93%9DV%E4%BA%92%E5%85%B3"]
 
-ADAPTERS = {"publish": ("publish_post", 14), "follow": ("follow_profile", 4),
+ADAPTERS = {"publish": ("publish_post", 15), "follow": ("follow_profile", 4),
             "reply": ("mutual_reply", 21), "reply_mention": ("reply_mention", 2),
             "read_mentions": ("read_mentions", 6)}
 
 
+AGENCY_TZ = os.environ.get("SINCY_TIMEZONE") or ""  # env 可固定覆盖; 否则启动时从 /agencies/me 拉取
+_TZ_OBJ = None
+
+
+def agency_tz():
+    """机构时区 (IANA): SaaS 租户在设置页自选。env SINCY_TIMEZONE > /agencies/me > 兜底。"""
+    global AGENCY_TZ
+    if not AGENCY_TZ:
+        try:
+            AGENCY_TZ = api("/agencies/me").get("timezone") or "Asia/Shanghai"
+        except Exception:
+            AGENCY_TZ = "Asia/Shanghai"
+        log(f"agency timezone = {AGENCY_TZ}")
+    return AGENCY_TZ
+
+
+def cn_now():
+    """机构时区当前时间 (naive)。所有活跃时段/节奏调度统一用它,
+    不依赖本机时区 — 本机在 UTC+1, 曾导致 8:00-24:00 窗口整体错位。"""
+    global _TZ_OBJ
+    if _TZ_OBJ is None:
+        try:
+            _TZ_OBJ = ZoneInfo(agency_tz())
+        except Exception:
+            _TZ_OBJ = ZoneInfo("Asia/Shanghai")
+    return datetime.now(_TZ_OBJ).replace(tzinfo=None)
+
+
 def log(msg):
-    print(f"{datetime.now():%H:%M:%S} {msg}", flush=True)
+    print(f"{cn_now():%H:%M:%S} {msg}", flush=True)
+
+
+_QFILE = f"D:/tmp/xops_q_{os.getpid()}.sql"  # 按 PID 隔离, 防多实例并发时查询串台
 
 
 def psql(sql):
     """psql 走文件 stdin (中文/引号安全), 返回 stdout 文本。"""
-    with open("D:/tmp/xops_q.sql", "w", encoding="utf-8") as f:
+    with open(_QFILE, "w", encoding="utf-8") as f:
         f.write("SET client_encoding TO 'UTF8';\n" + sql)
-    with open("D:/tmp/xops_q.sql", "rb") as fin:
+    with open(_QFILE, "rb") as fin:
         out = subprocess.run([PSQL[0], "-v", "ON_ERROR_STOP=1", PSQL[1]], stdin=fin, capture_output=True, env=ENV)
     if out.returncode != 0:
         raise RuntimeError(out.stderr.decode("utf-8", "replace")[:400])
@@ -97,9 +134,9 @@ def psql(sql):
 
 def q1(sql):
     """单值查询 (tuples-only)。"""
-    with open("D:/tmp/xops_q.sql", "w", encoding="utf-8") as f:
+    with open(_QFILE, "w", encoding="utf-8") as f:
         f.write("SET client_encoding TO 'UTF8';\n" + sql)
-    with open("D:/tmp/xops_q.sql", "rb") as fin:
+    with open(_QFILE, "rb") as fin:
         out = subprocess.run([PSQL[0], "-t", "-A", PSQL[1]], stdin=fin, capture_output=True, env=ENV)
     if out.returncode != 0:
         raise RuntimeError(out.stderr.decode("utf-8", "replace")[:400])
@@ -171,12 +208,12 @@ def task_captured(tid):
 
 def bump_ledger(action):
     psql(f"""INSERT INTO account_activity_ledger (agency_id, employee_id, platform, account_id, date, action, count)
-VALUES ('{AGENCY}','{EMP}','x','{BRAND}',CURRENT_DATE,'{action}',1)
+VALUES ('{AGENCY}','{EMP}','x','{BRAND}',(now() AT TIME ZONE '{agency_tz()}')::date,'{action}',1)
 ON CONFLICT (platform, account_id, date, action) DO UPDATE SET count = account_activity_ledger.count + 1;""")
 
 
 def today_count(action):
-    return int(q1(f"SELECT count FROM account_activity_ledger WHERE platform='x' AND account_id='{BRAND}' AND date=CURRENT_DATE AND action='{action}';") or 0)
+    return int(q1(f"SELECT count FROM account_activity_ledger WHERE platform='x' AND account_id='{BRAND}' AND date=(now() AT TIME ZONE '{agency_tz()}')::date AND action='{action}';") or 0)
 
 
 def ledger_has(action, handle):
@@ -186,7 +223,7 @@ def ledger_has(action, handle):
 def ledger_add(action, handle, task_id, ref=None):
     ref = f"'{ref}'" if ref else "NULL"
     psql(f"""INSERT INTO action_ledger (agency_id, employee_id, platform, account_id, playbook, action, target_handle, target_ref, device_task_id, done_at, day_bucket)
-VALUES ('{AGENCY}','{EMP}','x','{BRAND}','x_ops','{action}','{handle}',{ref},'{task_id}',now(),CURRENT_DATE)
+VALUES ('{AGENCY}','{EMP}','x','{BRAND}','x_ops','{action}','{handle}',{ref},'{task_id}',now(),(now() AT TIME ZONE '{agency_tz()}')::date)
 ON CONFLICT (platform, account_id, action, target_handle) WHERE target_handle IS NOT NULL DO NOTHING;""")
 
 
@@ -279,13 +316,29 @@ def dump_posts():
 
 # ---------------- 三条工作流 ----------------
 
+def x_len(text):
+    """X 计权长度: CJK/全角/emoji 每字计 2, 其余计 1。280 权重 ≈ 140 汉字。"""
+    w = 0
+    for c in text:
+        o = ord(c)
+        if (0x1100 <= o <= 0x11FF or 0x2329 <= o <= 0x232A or 0x2E80 <= o <= 0x303E
+                or 0x3041 <= o <= 0x33FF or 0x3400 <= o <= 0x4DBF or 0x4E00 <= o <= 0x9FFF
+                or 0xA000 <= o <= 0xA4CF or 0xAC00 <= o <= 0xD7A3 or 0xF900 <= o <= 0xFAFF
+                or 0xFE30 <= o <= 0xFE6F or 0xFF00 <= o <= 0xFF60 or 0xFFE0 <= o <= 0xFFE6
+                or o >= 0x1F300):
+            w += 2
+        else:
+            w += 1
+    return w
+
+
 def split_thread(text, limit=270):
-    """把超长内容按句子拆成串贴各段 (每段 <= limit 字)。X 中文限额约 280 字符, 留余量。"""
-    if len(text) <= limit:
+    """把超 X 计权限额的内容按句子拆成串贴各段 (每段 <= limit 计权)。中文 140 字左右即超限。"""
+    if x_len(text) <= limit:
         return [text]
     parts, cur = [], ""
     for seg in re.split(r"(?<=[。！？…\n])", text):
-        if len(cur) + len(seg) > limit and cur:
+        if x_len(cur) + x_len(seg) > limit and cur:
             parts.append(cur.strip())
             cur = seg
         else:
@@ -319,7 +372,7 @@ def browse_home_first():
 
 def phase_post(st):
     """发帖: 每日 POSTS_PER_DAY 条, 在活跃时段内均匀摊开 + 随机抖动。"""
-    now = datetime.now()
+    now = cn_now()
     if not (ACTIVE_START <= now.hour < ACTIVE_END):
         return
     done = today_count("publish_post")
@@ -338,10 +391,10 @@ def phase_post(st):
     # 选一个未用过的 approved 工厂内容包; 测试/验证类内容一律跳过 (防封号)
     bad = re.compile(r"(测试|test|E2E|验证|验签|agent|sincy|发帖链路|publish test|我是AI|作为AI|AI机器人|我是机器人|AI助手|作为一个AI)", re.I)
     used = set(st.get("used_packages", []))
-    with open("D:/tmp/xops_q.sql", "w", encoding="utf-8") as f:
+    with open(_QFILE, "w", encoding="utf-8") as f:
         f.write("SET client_encoding TO 'UTF8';\nSELECT id::text, text_content FROM publishing_packages\n"
                 "WHERE platform='x' AND action='publish_post' AND approval_status='approved' ORDER BY created_at ASC;")
-    with open("D:/tmp/xops_q.sql", "rb") as fin:
+    with open(_QFILE, "rb") as fin:
         rows = subprocess.run([PSQL[0], "-t", "-A", "-F", "\t", PSQL[1]], stdin=fin, capture_output=True, env=ENV).stdout.decode("utf-8", "replace")
     cand = []
     for l in rows.splitlines():
@@ -398,6 +451,13 @@ def phase_post(st):
         psql(f"UPDATE publishing_packages SET approval_status='approved' WHERE id='{pid}';")
         log(f"post: generated fresh package {pid[:8]} text={r.get('text','')[:40]}")
     action, ver = ADAPTERS["publish"]
+    # X 对 CJK/全角/emoji 双倍计权 (280 权重 ≈ 140 汉字): 超重内容必须先发首段,
+    # 全文直发会让"发帖"按钮禁用, tap 白点 — v15 之前所有发帖失败的根因。
+    full = q1(f"SELECT text_content FROM publishing_packages WHERE id='{pid}';") or ""
+    parts = split_thread(full)
+    if len(parts) > 1:
+        psql(f"UPDATE publishing_packages SET text_content='{parts[0].replace(chr(39), chr(39)*2)}' WHERE id='{pid}';")
+        log(f"post: {x_len(full)} weighted chars -> thread of {len(parts)} parts, first={parts[0][:30]}")
     s = "FAILED"
     for attempt in range(2):  # 清晨 a11y 可能还没就绪, 重试一次
         open_url("https://x.com/home")
@@ -419,10 +479,8 @@ def phase_post(st):
         st.setdefault("recent_post_texts", []).append(txt)
         st["recent_post_texts"] = st["recent_post_texts"][-8:]
         save_campaign_state(st)
-        # 超过 X 限额(约280字符)的内容: 拆段, 在自己刚发的帖子下逐段自回复 = 串贴
-        full = q1(f"SELECT text_content FROM publishing_packages WHERE id='{pid}';")
-        parts = split_thread(full)[1:] if len(full) > 270 else []
-        for i, part in enumerate(parts, start=2):
+        # 超 X 计权限额的内容已拆段: 在自己刚发的帖子下逐段自回复 = 串贴
+        for i, part in enumerate(parts[1:], start=2):
             time.sleep(random.uniform(15, 30))  # 等首帖传播, 也像真人在打字
             open_url("https://x.com/" + ACCOUNT)
             time.sleep(6)
@@ -432,9 +490,9 @@ def phase_post(st):
                 log(f"thread: cannot locate own post on profile, abort rest parts ({len(parts)-i+1} left)")
                 break
             pp = mine[0]["point"]  # 自己最新帖的回复按钮
-            psql("INSERT INTO publishing_packages (id, agency_id, brand_id, platform, account_id, action, text_content, approval_status) "
+            psql("INSERT INTO publishing_packages (id, agency_id, brand_id, platform, account_id, action, text_content, approval_status, version) "
                  f"VALUES (gen_random_uuid(), '{AGENCY}', '{BRAND}', 'x', '{BRAND}', 'publish_post', "
-                 "'{0}', 'approved');".format(part.replace("'", "''")))
+                 "'{0}', 'approved', 1);".format(part.replace("'", "''")))
             cpid = q1(f"SELECT id::text FROM publishing_packages WHERE text_content='{part.replace(chr(39), chr(39)*2)}' AND action='publish_post' ORDER BY created_at DESC LIMIT 1;")
             action2, ver2 = ADAPTERS["reply"]
             tid2 = dispatch(action2, ver2, cpid, {"adapter": "x.mutual_reply",
@@ -443,7 +501,7 @@ def phase_post(st):
             s2 = poll(tid2)
             log(f"thread part {i}/{len(parts)+1} -> {s2} text={part[:30]}")
             if s2 == "WAITING_USER":
-                st["paused_until"] = (datetime.now() + timedelta(minutes=20)).isoformat()
+                st["paused_until"] = (cn_now() + timedelta(minutes=20)).isoformat()
                 save_campaign_state(st)
                 break
             if s2 in ("COMPLETED", "VERIFICATIONPENDING"):
@@ -463,7 +521,7 @@ def phase_follow(st):
     today = today_count("follow")
     if total >= FOLLOW_GOAL or today >= FOLLOW_DAILY_CAP:
         return
-    now = datetime.now()
+    now = cn_now()
     bpu = st.get("burst_pause_until")
     if bpu and datetime.fromisoformat(bpu) > now:
         return  # 波间休息中: 像真人一样刷帖子去了
@@ -500,30 +558,8 @@ def phase_follow(st):
             p = fresh[h]
         else:
             continue  # 目标帖已不在当前页, 跳过换下一个
-        # 第一步: 在其互关帖下留言 (内容结合帖子正文生成), 走已验证的 v19 回复链路
-        prompt = ("你是X账号@%s, 口语化像真人。对方发了互关/交友帖: 「%s」。"
-                  "写一条20-60字中文回复, 走心、与帖子内容相关、自然带互关。不要提自己是AI/机器人。只输出正文。"
-                  % (ACCOUNT, p["text"][:200]))
-        r = api("/ai/generate", {"prompt": prompt, "max_tokens": 220,
-                                 "save_as_package": {"brand_id": BRAND, "platform": "x", "action": "reply_comment"}})
-        pid = r.get("package_id")
-        log(f"reply on {h}'s post pkg={pid} text={r.get('text','')[:40]}")
-        action, ver = ADAPTERS["reply"]
-        tid = dispatch(action, ver, pid, {"adapter": "x.mutual_reply",
-                                          "post_point": json.dumps(p["point"]), "target_handle": h},
-                       f"ops-reply-{h}-{uuid.uuid4().hex[:8]}")
-        s = poll(tid)
-        log(f"reply on {h} task -> {s}")
-        if s not in ("COMPLETED", "VERIFICATIONPENDING"):
-            if s == "WAITING_USER":
-                log(f"reply {h} hit challenge -> WAITING_USER, pause 20min")
-                st["paused_until"] = (datetime.now() + timedelta(minutes=20)).isoformat()
-                save_campaign_state(st)
-                return
-            continue  # 留言失败跳过这个人, 不影响后面的关注节奏
-        ledger_add("reply_comment", h, tid)
-        time.sleep(random.uniform(15, 45))  # 波内小间隔, 不机械
-        # 第二步: 进其主页, 先"看一会儿"主页再关注 (关注按钮在锚点上, 停留不影响坐标)
+        # 进其主页, 先"看一会儿"主页再关注 (关注按钮在锚点上, 停留不影响坐标)
+        # (回帖已独立成 VPN 营销回帖阶段, 不再回互关帖)
         open_url("https://x.com/" + h.lstrip("@"))
         time.sleep(6)
         wait_fg_twitter()
@@ -538,7 +574,7 @@ def phase_follow(st):
             bump_ledger("follow")
             bump_ledger("reply_comment")
             ledger_add("follow", h, tid)
-            st["last_follow_at"] = datetime.now().isoformat()
+            st["last_follow_at"] = cn_now().isoformat()
             did += 1
             save_campaign_state(st)
             if did < burst_left and today_count("follow") < FOLLOW_DAILY_CAP:
@@ -547,7 +583,7 @@ def phase_follow(st):
             break
         if s == "WAITING_USER":
             log(f"follow {h} hit challenge -> WAITING_USER, pause 20min")
-            st["paused_until"] = (datetime.now() + timedelta(minutes=20)).isoformat()
+            st["paused_until"] = (cn_now() + timedelta(minutes=20)).isoformat()
             save_campaign_state(st)
             return
     st["qidx"] = (st.get("qidx", 0) + 1) % len(QUERIES)
@@ -555,81 +591,161 @@ def phase_follow(st):
     if st["burst_left"] <= 0:
         rest = random.uniform(*BURST_REST)
         st["burst_left"] = 0
-        st["burst_pause_until"] = (datetime.now() + timedelta(minutes=rest)).isoformat()
+        st["burst_pause_until"] = (cn_now() + timedelta(minutes=rest)).isoformat()
         log(f"follow: burst done ({did} followed), rest {rest:.0f}min")
     save_campaign_state(st)
     log(f"follow: round done did={did} scraped={len(posts)} query #{st['qidx']}")
 
 
-def phase_timeline(st):
-    """时间线互动: 像真人一样刷首页, 对看到的帖子做正常回复 (不带话题标签, 不硬广)。
-    与互关不同: 不搜索、不关注, 只是在自己时间线上唠嗑。"""
-    today = today_count("reply_comment")
-    if today >= TL_REPLY_CAP:
-        return
-    last = st.get("last_tl_at")
-    if last and (datetime.now() - datetime.fromisoformat(last)).total_seconds() < random.uniform(*TL_ROUND) * 60:
-        return
-    st["last_tl_at"] = datetime.now().isoformat()
+def reply_window_ok(st):
+    """拟人回帖节奏: 工作窗口内可回, 窗口结束随机休息, 再开新窗口; 时长全随机不固定模式。
+    活跃时段 REPLY_HOURS (本地=中国时区 8:00-24:00) 之外不回。"""
+    h = cn_now().hour
+    if not (REPLY_HOURS[0] <= h < REPLY_HOURS[1]):
+        return False
+    now = cn_now()
+    rest = st.get("reply_rest_until")
+    if rest and datetime.fromisoformat(rest) > now:
+        return False
+    work = st.get("reply_work_until")
+    if work:
+        if datetime.fromisoformat(work) > now:
+            return True  # 工作窗口内
+        # 窗口刚结束 -> 进入随机休息
+        st["reply_rest_until"] = (now + timedelta(minutes=random.uniform(*REPLY_REST))).isoformat()
+        st["reply_work_until"] = None
+        save_campaign_state(st)
+        log(f"reply: work window done, rest until {st['reply_rest_until'][11:16]}")
+        return False
+    st["reply_work_until"] = (now + timedelta(minutes=random.uniform(*REPLY_WORK))).isoformat()
     save_campaign_state(st)
-    browse_home_first()  # 打开首页刷一会儿 (内部含随机停留+滚动)
-    # 再滚一屏看更多帖子, 挑一个顺眼的回
-    for _ in range(random.randint(1, 2)):
-        tid = dispatch("scroll_any", 1, None, {"adapter": "x.scroll_any"}, f"ops-tl-scroll-{uuid.uuid4().hex[:8]}")
+    log(f"reply: new work window until {st['reply_work_until'][11:16]}")
+    return True
+
+
+# 回帖话术风格配比 (~30/30/30/10): 防所有回复都带品牌词被识别为营销号
+REPLY_STYLES = [
+    ("brand", 30, "话题相关时自然提一句自己在用 MirrorSpeed(免费、无限流量、节点多, 用户看广告就能一直免费用)或 Airlane(按规则分流的客户端)"),
+    ("profile", 30, "不要出现任何产品/品牌名, 只用'可以戳我主页了解'这类话术引导对方看你主页"),
+    ("ours", 30, "话题相关时用'我们家的XXX'这种说法推荐产品(如'可以试试我们家的MirrorSpeed'或'我们家的Airlane'), 像朋友安利"),
+    ("free", 10, "自由发挥: 可以纯科普不推产品, 或换个新角度分享经验, 话术自己定"),
+]
+
+
+def pick_reply_style():
+    r = random.uniform(0, sum(w for _, w, _ in REPLY_STYLES))
+    acc = 0
+    for name, w, _ in REPLY_STYLES:
+        acc += w
+        if r <= acc:
+            return name, next(d for n, _, d in REPLY_STYLES if n == name)
+    name, _, desc = REPLY_STYLES[-1]
+    return name, desc
+
+
+def gen_reply(post_text, recent):
+    """营销回帖生成: 科普/经验口吻回应帖子里的网络问题, 按加权随机选话术风格
+    (30%带MirrorSpeed品牌词 / 30%引导看主页 / 30%我们家的XXX / 10%自由发挥)。
+    不主动发链接、不重复近期回复、口语化防AI味。"""
+    style, directive = pick_reply_style()
+    prompt = ("你是X账号@%s (Mandy), 一个懂点网络的普通网友, 兼职给 MirrorSpeed 和 Airlane 做推广。"
+              "看到这条帖子: 「%s」。写一条20-80字中文回复: 以科普或亲身经验的方式回应帖子里提到的网络问题"
+              "(打不开、卡顿、延迟高、流媒体看不了、连不上外网之类), 像真网友分享自己踩坑经验。"
+              "话术要求: %s。除非对方明确要链接否则不发任何网址。不要#话题标签, 口语化带点小情绪, 别有机器人腔。"
+              "不要和以下最近的回复雷同: %s。只输出正文。"
+              % (ACCOUNT, post_text[:220], directive, "；".join(recent[-6:])))
+    r = api("/ai/generate", {"prompt": prompt, "max_tokens": 200,
+                             "save_as_package": {"brand_id": BRAND, "platform": "x", "action": "reply_comment"}})
+    return r.get("package_id"), r.get("text", ""), style
+
+
+def phase_vpn_reply(st):
+    """回帖主战场: 种子期搜索关键词 VPN 回满 VPN_SEED_COUNT 帖, 之后转时间线模式
+    (优先回 VPN/网络相关帖, 偶尔回普通帖更像真人)。节奏由 reply_window_ok 全随机控制。"""
+    if not reply_window_ok(st):
+        return
+    seeded = int(st.get("vpn_seed_replies", 0))
+    search_mode = seeded < VPN_SEED_COUNT
+    if search_mode:
+        open_url("https://x.com/search?q=" + VPN_QUERY + "&src=typed_query")
+        time.sleep(8)
+        wait_fg_twitter()
+        tid = dispatch("scroll_any", 1, None, {"adapter": "x.scroll_any"}, f"ops-vpn-scroll-{uuid.uuid4().hex[:8]}")
         poll(tid, timeout=90)
-        time.sleep(random.uniform(3, 8))
-    posts = dump_posts()
-    random.shuffle(posts)
-    quota = random.randint(*TL_PER_ROUND)
-    done = 0
+        time.sleep(2)
+        posts = dump_posts()
+        random.shuffle(posts)
+        page = "https://x.com/search?q=" + VPN_QUERY + "&src=typed_query"
+        quota = min(VPN_SEED_COUNT - seeded, random.randint(1, 3))
+    else:
+        browse_home_first()
+        for _ in range(random.randint(1, 2)):
+            tid = dispatch("scroll_any", 1, None, {"adapter": "x.scroll_any"}, f"ops-tl-scroll-{uuid.uuid4().hex[:8]}")
+            poll(tid, timeout=90)
+            time.sleep(random.uniform(3, 8))
+        posts = dump_posts()
+        vpn_posts = [p for p in posts if VPN_RE.search(p["text"])]
+        others = [p for p in posts if not VPN_RE.search(p["text"])]
+        random.shuffle(vpn_posts)
+        random.shuffle(others)
+        posts = vpn_posts + others[:1]  # 主回 VPN 相关, 搭一条普通帖不像机器人
+        page = "https://x.com/home"
+        quota = random.randint(1, 2)
+    did = 0
     for p in posts:
-        if done >= quota or today_count("reply_comment") >= TL_REPLY_CAP:
+        if did >= quota:
             break
         h = p["handle"]
         if h == "@" + ACCOUNT or ledger_has("reply_comment", h) or recent_reply_to(h, 24):
             continue
-        # 回到首页 (上一次回复完停在详情页) 再抓坐标
-        open_url("https://x.com/home")
+        # 回到列表页 (上次回复完停在详情页) 再抓新坐标防漂移
+        open_url(page)
         time.sleep(6)
         wait_fg_twitter(timeout=20)
-        human_dwell(p["text"], f"tl:{h}")
+        human_dwell(p["text"], f"reply:{h}")
         fresh = {x["handle"]: x for x in dump_posts()}
         if h in fresh:
             p = fresh[h]
         else:
-            continue  # 帖子已滚出屏幕, 换下一个
-        prompt = ("你是X账号@%s (Mandy), mirrorspeed.com/airlane.cloud 网络服务的销售代表。"
-                  "你在自己时间线上刷到这条帖子: 「%s」。"
-                  "写一条20-60字中文回复: 像普通网友唠嗑, 针对帖子内容自然回应, "
-                  "只在帖子与网络/上网体验相关时才顺带提一句产品, 其余情况绝不推销。不要任何#话题标签。只输出正文。"
-                  % (ACCOUNT, p["text"][:200]))
-        r = api("/ai/generate", {"prompt": prompt, "max_tokens": 220,
-                                 "save_as_package": {"brand_id": BRAND, "platform": "x", "action": "reply_comment"}})
-        pid = r.get("package_id")
-        log(f"tl reply to {h} pkg={pid} text={r.get('text','')[:40]}")
+            continue  # 目标帖已滚出屏幕, 换下一个
+        pid, text, style = gen_reply(p["text"], st.get("recent_reply_texts", []))
+        if not pid:
+            continue
+        log(f"reply[{('search' if search_mode else 'tl')}/{style}] to {h} pkg={pid} text={text[:40]}")
         action, ver = ADAPTERS["reply"]
         tid = dispatch(action, ver, pid, {"adapter": "x.mutual_reply",
-                                           "post_point": json.dumps(p["point"]), "target_handle": h},
-                       f"ops-tl-reply-{h}-{uuid.uuid4().hex[:8]}")
+                                          "post_point": json.dumps(p["point"]), "target_handle": h},
+                       f"ops-reply-{h}-{uuid.uuid4().hex[:8]}")
         s = poll(tid)
-        log(f"tl reply {h} task -> {s}")
+        log(f"reply {h} task -> {s}")
         if s in ("COMPLETED", "VERIFICATIONPENDING"):
             ledger_add("reply_comment", h, tid)
             bump_ledger("reply_comment")
-            done += 1
-            time.sleep(random.uniform(30, 90))  # 波内小间隔
+            if search_mode:
+                st["vpn_seed_replies"] = seeded + did + 1
+            st.setdefault("recent_reply_texts", []).append(text[:120])
+            st["recent_reply_texts"] = st["recent_reply_texts"][-10:]
+            save_campaign_state(st)
+            did += 1
+            time.sleep(random.uniform(*REPLY_GAP))  # 波内间隔, 不机械
         elif s == "WAITING_USER":
-            log(f"tl reply {h} hit challenge -> pause 20min")
-            st["paused_until"] = (datetime.now() + timedelta(minutes=20)).isoformat()
+            log(f"reply {h} hit challenge -> pause 20min")
+            st["paused_until"] = (cn_now() + timedelta(minutes=20)).isoformat()
             save_campaign_state(st)
             return
-    log(f"timeline: round done replied={done} scraped={len(posts)}")
+    if search_mode and seeded + did >= VPN_SEED_COUNT:
+        st["vpn_seed_replies"] = VPN_SEED_COUNT
+        save_campaign_state(st)
+        log(f"reply: {VPN_SEED_COUNT} seed replies done, switching to timeline mode")
+    log(f"reply: round done replied={did} mode={'search' if search_mode else 'tl'} scraped={len(posts)}")
 
 
 def phase_mentions(st):
     """留言巡检: read_mentions 抓取 -> 入 social_mentions -> 12h 内同一用户只回一次。"""
+    if not (REPLY_HOURS[0] <= cn_now().hour < REPLY_HOURS[1]):
+        return
     last = st.get("last_mentions_at")
-    if last and (datetime.now() - datetime.fromisoformat(last)).total_seconds() < random.uniform(*MENTION_GAP):
+    if last and (cn_now() - datetime.fromisoformat(last)).total_seconds() < random.uniform(*MENTION_GAP):
         return
     # 抓通知页 (uiautomator 直抓, 不走 a11y 快照, 避开 MIUI 滞后问题)
     open_url("https://x.com/notifications")
@@ -645,7 +761,7 @@ def phase_mentions(st):
     if not mentions:  # 页面未加载好, 再等一次
         time.sleep(6)
         mentions = dump_posts()
-    st["last_mentions_at"] = datetime.now().isoformat()
+    st["last_mentions_at"] = cn_now().isoformat()
     save_campaign_state(st)
     log(f"mentions scraped: {len(mentions)} posts")
     for m in mentions[:10]:
@@ -662,12 +778,8 @@ VALUES ('{AGENCY}','{EMP}','x','{BRAND}','{handle}','{text[:180].replace(chr(39)
 ON CONFLICT DO NOTHING;""")
         except RuntimeError:
             pass
-        prompt = ("你是X账号@%s, 口语化像真人。搜索结果里这条提到你/与你相关: 「%s」。"
-                  "写一条20-60字中文回复, 走心、针对对方说的内容, 不要硬广。不要提自己是AI/机器人。只输出正文。" % (ACCOUNT, text[:200]))
-        r = api("/ai/generate", {"prompt": prompt, "max_tokens": 220,
-                                 "save_as_package": {"brand_id": BRAND, "platform": "x", "action": "reply_comment"}})
-        pid = r.get("package_id")
-        log(f"mention from {handle}: reply pkg={pid} text={r.get('text','')[:40]}")
+        pid, rtext, rstyle = gen_reply(text, st.get("recent_reply_texts", []))
+        log(f"mention from {handle}: reply[{rstyle}] pkg={pid} text={rtext[:40]}")
         # 在搜索页点开该帖, 走已验证的 v19 回复链路
         action, ver = ADAPTERS["reply"]
         tid = dispatch(action, ver, pid, {"adapter": "x.mutual_reply",
@@ -680,6 +792,9 @@ ON CONFLICT DO NOTHING;""")
             psql(f"""UPDATE social_mentions SET replied=true, replied_at=now(), task_id='{tid}'
 WHERE platform='x' AND account_id='{BRAND}' AND author_handle='{handle}' AND replied=false;""")
             bump_ledger("reply_mention")
+            st.setdefault("recent_reply_texts", []).append(rtext[:120])
+            st["recent_reply_texts"] = st["recent_reply_texts"][-10:]
+            save_campaign_state(st)
             time.sleep(random.uniform(20, 45))
 
 
@@ -694,12 +809,12 @@ def main():
         try:
             st = campaign_state()
             pu = st.get("paused_until")
-            if pu and datetime.fromisoformat(pu).replace(tzinfo=None) > datetime.now():
+            if pu and datetime.fromisoformat(pu).replace(tzinfo=None) > cn_now():
                 time.sleep(60)
                 continue
             phase_post(st)
             phase_follow(st)
-            phase_timeline(st)
+            phase_vpn_reply(st)
             phase_mentions(st)
         except Exception as e:
             log(f"loop error: {e}")

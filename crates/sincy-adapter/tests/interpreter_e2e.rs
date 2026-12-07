@@ -286,7 +286,7 @@ fn x_publish_post_flow_executes_on_scripted_screens() {
     let yaml = include_str!("../../../adapters/x.publish_post.yaml");
     let def = AdapterDefinition::from_yaml(yaml).unwrap();
     // v6 真机核验 flow: home(tap_at FAB) -> composer x3 -> tap_at post(side_effect) -> home(verify)
-    let home = || MockSnapshot::new(vec!["action_bar_root".into(), "home_navigation_bar_title".into()], vec!["Home".into()]);
+    let home = || MockSnapshot::new(vec!["action_bar_root".into(), "scaffold_home_tabbed".into()], vec!["Home".into()]);
     let composer = || {
         MockSnapshot::new(
             vec!["ComposerRoot".into()],
