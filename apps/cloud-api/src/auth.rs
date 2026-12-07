@@ -28,6 +28,9 @@ pub struct AuthCtx {
     pub member_id: Uuid,
     pub agency_id: AgencyId,
     pub roles: Vec<String>,
+    /// 平台管理员 (内部运维): 可见平台管理后台与全局端点。
+    /// 租户成员 (owner/manager/member) 一律 false — 控制台/工作台权限隔离。
+    pub platform_admin: bool,
 }
 
 /// Process-global JWT verifier for the auth middleware (set once at startup).
@@ -104,25 +107,28 @@ pub async fn auth_middleware(mut req: Request, next: Next) -> Response {
                 }
             };
             let member_id = Uuid::parse_str(&claims.sub).unwrap_or_else(|_| Uuid::nil());
-            // 成员 token (非 device): 复核 agency_members.active — 停用立即生效,
-            // 不依赖 JWT 过期。device token 的 sub 是设备 id, 跳过。
+            // 成员 token (非 device): 复核 agency_members.active/platform_admin —
+            // 停用与权限变更立即生效, 不依赖 JWT 过期。device token 的 sub 是设备 id, 跳过。
+            let mut platform_admin = false;
             if claims.roles.iter().any(|r| r != "device")
                 && let Some(pool) = AUTH_POOL.get()
             {
-                let active = sqlx::query_scalar::<_, Option<bool>>(
-                    "SELECT active FROM agency_members WHERE id = $1",
+                let row = sqlx::query_as::<_, (Option<bool>, Option<bool>)>(
+                    "SELECT active, platform_admin FROM agency_members WHERE id = $1",
                 )
                 .bind(member_id)
                 .fetch_optional(pool)
                 .await;
-                match active {
-                    Ok(Some(Some(false))) | Ok(None) => {
+                match row {
+                    Ok(Some((Some(false), _))) | Ok(None) => {
                         return app_error_response(AppError::non_retryable(
                             "member_disabled",
                             "account is deactivated or removed",
                         ));
                     }
-                    Ok(_) => {}
+                    Ok(Some((_, admin))) => {
+                        platform_admin = admin.unwrap_or(false);
+                    }
                     Err(e) => {
                         tracing::warn!(error = %e, "member active check failed; allowing request");
                     }
@@ -132,6 +138,7 @@ pub async fn auth_middleware(mut req: Request, next: Next) -> Response {
                 member_id,
                 agency_id,
                 roles: claims.roles,
+                platform_admin,
             });
             next.run(req).await
         }

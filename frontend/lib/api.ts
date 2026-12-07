@@ -77,6 +77,7 @@ export interface Me {
   timezone: string;
   role: string;
   member_id: string;
+  platform_admin: boolean;
 }
 
 export interface PublishTaskResponse {

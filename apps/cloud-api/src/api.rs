@@ -1030,15 +1030,24 @@ async fn list_kill_switches(
     Query(_q): Query<ListKillSwitchQuery>,
 ) -> Result<Json<Value>, Response> {
     let pool = state.pool().map_err(app_error_response)?;
-    // 租户一律来自 JWT: 全局急停 + 本租户急停
-    let rows = sqlx::query(
-        "SELECT id, agency_id, scope, target_id, reason, active, created_at FROM kill_switches
-         WHERE active AND (agency_id IS NULL OR agency_id = $1)
-         ORDER BY created_at DESC LIMIT 200",
-    )
-    .bind(auth.agency_id.as_uuid())
-    .fetch_all(pool)
-    .await
+    // 租户一律来自 JWT: 租户看 全局急停+本租户急停; 平台管理员看全量
+    let rows = if auth.platform_admin {
+        sqlx::query(
+            "SELECT id, agency_id, scope, target_id, reason, active, created_at FROM kill_switches
+             WHERE active ORDER BY created_at DESC LIMIT 200",
+        )
+        .fetch_all(pool)
+        .await
+    } else {
+        sqlx::query(
+            "SELECT id, agency_id, scope, target_id, reason, active, created_at FROM kill_switches
+             WHERE active AND (agency_id IS NULL OR agency_id = $1)
+             ORDER BY created_at DESC LIMIT 200",
+        )
+        .bind(auth.agency_id.as_uuid())
+        .fetch_all(pool)
+        .await
+    }
     .map_err(|e| app_error_response(AppError::retryable("db", e.to_string())))?;
     let items: Vec<Value> = rows
         .iter()
@@ -1072,8 +1081,14 @@ async fn create_kill_switch(
     let pool = state.pool().map_err(app_error_response)?;
     let id = Uuid::new_v4();
     let jwt_agency = *auth.agency_id.as_uuid();
+    // 全局急停 (agency_id NULL, 影响所有租户) 仅平台管理员可创建
+    let is_global = body.scope == "global";
+    if is_global {
+        require_platform_admin(&auth)?;
+    }
     if let Some(a) = body.agency_id
         && a != jwt_agency
+        && !(is_global && auth.platform_admin)
     {
         return Err(app_error_response(AppError::non_retryable(
             "tenant_mismatch",
@@ -1090,7 +1105,7 @@ async fn create_kill_switch(
          VALUES ($1, $2, $3, $4, $5, 'api')",
     )
     .bind(id)
-    .bind(Some(jwt_agency))
+    .bind(if is_global { None } else { Some(jwt_agency) })
     .bind(&body.scope)
     .bind(target_id)
     .bind(&body.reason)
@@ -1113,19 +1128,25 @@ async fn remove_kill_switch(
 ) -> Result<Json<Value>, Response> {
     require_manager(&auth)?;
     let pool = state.pool().map_err(app_error_response)?;
-    // 租户只能解除本租户的开关; 全局 (agency_id IS NULL) 归平台管理员
-    let res =
+    // 租户只能解除本租户的开关; 平台管理员可解全局/任意租户开关
+    let res = if auth.platform_admin {
+        sqlx::query("UPDATE kill_switches SET active = false WHERE id = $1")
+            .bind(id)
+            .execute(pool)
+            .await
+    } else {
         sqlx::query("UPDATE kill_switches SET active = false WHERE id = $1 AND agency_id = $2")
             .bind(id)
             .bind(auth.agency_id.as_uuid())
             .execute(pool)
             .await
-            .map_err(|e| {
-                app_error_response(AppError::non_retryable(
-                    "kill_switch_update_failed",
-                    e.to_string(),
-                ))
-            })?;
+    }
+    .map_err(|e| {
+        app_error_response(AppError::non_retryable(
+            "kill_switch_update_failed",
+            e.to_string(),
+        ))
+    })?;
     if res.rows_affected() == 0 {
         return Err(app_error_response(AppError::non_retryable(
             "not_found",
@@ -1278,6 +1299,7 @@ async fn get_my_agency(
         "timezone": row.get::<String, _>("timezone"),
         "role": auth.roles.first().cloned().unwrap_or_default(),
         "member_id": auth.member_id,
+        "platform_admin": auth.platform_admin,
     })))
 }
 
@@ -1362,6 +1384,20 @@ pub(crate) fn require_manager(auth: &crate::auth::AuthCtx) -> Result<(), Respons
         Err(app_error_response(AppError::non_retryable(
             "forbidden",
             "owner or manager role required",
+        )))
+    }
+}
+
+/// 平台管理端点 (全局急停/信源健康/基建视图) 仅限内部平台管理员;
+/// 租户 owner 也进不来 — 控制台与工作台的真隔离。
+#[allow(clippy::result_large_err)]
+pub(crate) fn require_platform_admin(auth: &crate::auth::AuthCtx) -> Result<(), Response> {
+    if auth.platform_admin {
+        Ok(())
+    } else {
+        Err(app_error_response(AppError::non_retryable(
+            "forbidden",
+            "platform admin required",
         )))
     }
 }

@@ -19,7 +19,13 @@ export function Nav() {
     }
     api
       .me()
-      .then(setMe)
+      .then((m) => {
+        setMe(m);
+        // 租户成员只能待在工作台: 平台管理后台 (根路径) 对非平台管理员关门
+        if (!m.platform_admin && !pathname.startsWith("/workspace")) {
+          router.replace("/workspace");
+        }
+      })
       .catch(() => {
         setToken(null);
         router.push("/login");
@@ -27,6 +33,8 @@ export function Nav() {
   }, [pathname, router]);
 
   if (pathname === "/login") return null;
+  // 非平台管理员不进后台导航 (防止 replace 前闪现 admin 菜单)
+  if (me && !me.platform_admin) return null;
 
   return (
     <nav className="topnav">

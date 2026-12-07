@@ -20,7 +20,7 @@ const NAV = [
 export default function WorkspaceLayout({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const router = useRouter();
-  const [me, setMe] = useState<{ name: string; plan: string; role: string } | null>(null);
+  const [me, setMe] = useState<{ name: string; plan: string; role: string; platform_admin?: boolean } | null>(null);
 
   useEffect(() => {
     if (!getToken()) {
@@ -49,7 +49,7 @@ export default function WorkspaceLayout({ children }: { children: React.ReactNod
           ))}
         </nav>
         <div className="sidebar-foot">
-          <Link href="/" className="sub">⚙️ 平台管理后台 →</Link>
+          {me?.platform_admin && <Link href="/" className="sub">⚙️ 平台管理后台 →</Link>}
           <button
             className="btn sm"
             onClick={() => {
